@@ -1,0 +1,8 @@
+,2025
+meta_rl,0.8
+meta_rl_leaked,1.0
+equal_weight,0.859
+vol_regime,0.841
+hmm,0.944
+buy_and_hold,0.998
+vol_target_bh,0.777
