@@ -142,7 +142,8 @@ def check_vix_settings(cfg, where="model"):
             (hint.append(f"HRL_VIX_LAG={cfg.get('vix_lag_days')}")
              if cfg.get("vix_lag_days") != 1 else drop.append("HRL_VIX_LAG"))
         if cfg.get("vix_ticker") != now["vix_ticker"]:
-            drop.append("a different VIX_TICKER in config.py")
+            (hint.append(f"HRL_VIX_TICKER={cfg.get('vix_ticker')}")
+             if cfg.get("vix_ticker") != "^VIX" else drop.append("HRL_VIX_TICKER"))
         fix = "; ".join(
             ([f"run the script as:  {' '.join(hint)} python ..."] if hint else []) +
             ([f"unset {' and '.join(drop)} (the model used the default)"] if drop else []))
