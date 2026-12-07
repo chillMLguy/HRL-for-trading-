@@ -73,6 +73,17 @@ meta level.
   of meta_rl vs equal-weight / vol-target-B&H / B&H, plus a pooled equity plot.
 * `common/stats.py` — the statistics implementations.
 
+### E-A2 — RL algorithm study (`common/algos.py`, `experiment.py`, `compare_dashboard.py`)
+The agents and the meta-agent can be trained with SAC, TD3, DDPG, PPO or A2C
+(`--algo`, or `--agent_algo` / `--meta_algo`). Network, optimizer (AdamW + weight
+decay), learning rate, discount, training steps, rewards and checkpoint selection are
+held fixed, so a comparison changes only the learning rule; the rest are
+Stable-Baselines3 defaults, recorded in every `config.json`. `experiment.py` runs one
+walk-forward per value of any setting with interleaved, resumable cells, and
+`compare_dashboard.py` compares the variants on their common cells (paired bootstrap
+tests, Deflated Sharpe over all variant × seed trials, behaviour, agents, overfitting,
+training time, and a settings table that flags anything else that differs).
+
 ## How to run
 
 ```bash

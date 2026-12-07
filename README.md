@@ -210,6 +210,59 @@ python walk_forward.py --outroot runs/wf_nohmm     --no_hmm
 
 `run_all.py` takes the same flags for one split.
 
+### 11. Compare variants side by side: `experiment.py`
+
+`experiment.py` runs one walk-forward per value of a single setting and keeps
+everything else identical, then pools each variant and writes a comparison dashboard.
+The first study compares RL algorithms, the same one for the agents and the meta-agent:
+
+```bash
+python experiment.py --outroot runs/exp_algos --vary algo sac td3 ddpg ppo a2c \
+    --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit
+```
+
+- `--vary NAME V1 V2 ...` takes any `walk_forward.py` flag: `--vary cost_pct 0.00002 0.0002`,
+  `--vary meta_reward dsr composite`, `--vary no_hmm off on` (on/off for switches).
+- Every other argument goes to `walk_forward.py`, the same for every variant.
+- Cells are interleaved (every variant on fold 2020 seed 0, then seed 1, ...), so a stopped
+  experiment still compares like with like. Rerun the same command to resume.
+- `--reuse sac=runs/wf_2020_2025` takes a variant from a finished walk-forward folder.
+  It stops if that folder was run with other settings.
+- `--dry_run` prints the commands; `--report_only` rebuilds the comparison without training.
+
+Each variant lives in `<outroot>/<label>/fold<Y>/seed<S>/`; `experiment.json` records the
+plan and `experiment_log.csv` the minutes per cell. The comparison is
+`<outroot>/comparison.html`. To compare any folders:
+
+```bash
+python compare_dashboard.py --runs runs/wf_2020_2025 runs/exp_algos/td3 --labels SAC TD3
+```
+
+The comparison uses only the (test year, seed) cells every variant has finished. Its
+selector also opens each variant's own full dashboard, the view `dashboard.py` gives.
+
+## RL algorithms
+
+`common/algos.py` builds and loads every model. `--algo` sets the agents and the
+meta-agent, `--agent_algo` / `--meta_algo` one level only (`run_all.py`, `walk_forward.py`;
+the training scripts take `--algo`).
+
+| `--algo` | Algorithm | Family | Exploration |
+|---|---|---|---|
+| `sac` (default) | Soft Actor-Critic | off-policy | Gaussian policy, entropy bonus |
+| `td3` | Twin Delayed DDPG | off-policy | Gaussian action noise, σ = 0.1 |
+| `ddpg` | Deep Deterministic Policy Gradient | off-policy | Gaussian action noise, σ = 0.1 |
+| `ppo` | Proximal Policy Optimization | on-policy | Gaussian policy |
+| `a2c` | Advantage Actor-Critic | on-policy | Gaussian policy |
+
+The same for every algorithm, so only the learning rule differs: network (`--net_arch`
+with ReLU), AdamW with the run's weight decay, learning rate 3e-4, discount 0.99, steps,
+observations, rewards and checkpoint selection on validation Sharpe. The other arguments
+are Stable-Baselines3 defaults, listed in `common/algos.py` and saved in each model's
+`config.json` (`algo`, `algo_kwargs`, `train_seconds`). Models from before the study have
+no `algo` and load as SAC. A walk-forward folder holds one algorithm: `walk_forward.py`
+refuses to count a finished cell trained with another one.
+
 ## VIX inputs
 
 Every agent and the meta-agent see four VIX features next to the price features:
@@ -271,8 +324,10 @@ icon on the chart. It saves a PNG at three times screen resolution.
 config.py              All defaults: dates, costs, agent presets, meta-agent, walk-forward grid
 run_all.py             One split, end to end
 walk_forward.py        Rolling folds × seeds; resumable
+experiment.py          One setting varied across walk-forwards (e.g. --vary algo ...)
 aggregate_results.py   Pooled walk-forward statistics and tests
-dashboard.py           All charts → dashboard.html
+dashboard.py           All charts for single runs → dashboard.html
+compare_dashboard.py   Variants side by side → comparison.html
 
 train_agents.py        Phase 0: train the agents
 train_phase1.py        Phase 1: fit the HMM and vol thresholds
@@ -290,7 +345,8 @@ pretrain_cnn.py        Optional CNN features (off unless you run this)
 
 env/                   TradingEnv, MetaTradingEnv, shadow books, CNN model
 regime/                HMM detector and rule-based allocators
-common/                Price loading, statistics, validation-Sharpe callback, cross-fit folds
+common/                Price loading, statistics, validation-Sharpe callback, cross-fit folds,
+                       RL algorithms (algos.py), experiment bookkeeping (experiment.py)
 tests/                 Mechanical checks of the environments and the dashboard
 data/spy_vix.csv       SPY and VIX daily closes, so every run uses identical data
 data/prices.csv        ^DJI daily closes used by earlier branches

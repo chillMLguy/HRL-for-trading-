@@ -27,7 +27,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from common.crossfit import load_stream, stream_arrays, stream_windows
 from common.data import load_prices, check_vix_settings
@@ -121,7 +121,7 @@ def meta_rows(name, meta_dir, rundir, prices, subagents, hmm, ann):
     meta_path = os.path.join(rundir, "models", meta_dir)
     with open(os.path.join(meta_path, "config.json")) as f:
         cfg = json.load(f)
-    meta = SAC.load(os.path.join(meta_path, "best_model"))
+    meta = load_model(os.path.join(meta_path, "best_model"))
     check_vix_settings(cfg, meta_dir)
     cost = cfg.get("cost_pct", config.COST_PCT)
     mode = cfg.get("training_mode", "in_sample")

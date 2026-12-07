@@ -23,7 +23,9 @@ Pipeline check (3 passes, mechanics only):
     python walk_forward.py --outroot runs/wf_check --quick --years 2022 2024 --seeds 0
 
 Network size, weight decay and training length take the same flags as run_all.py
-(--net_arch, --meta_net_arch, --weight_decay, --passes0/2, --steps0/2, --quick).
+(--net_arch, --meta_net_arch, --weight_decay, --passes0/2, --steps0/2, --quick),
+and so does the RL algorithm (--algo, --agent_algo, --meta_algo).  To compare
+algorithms or other settings side by side, use experiment.py.
 """
 import argparse
 import os
@@ -32,6 +34,7 @@ import sys
 import time
 
 import config
+from common.algos import NAMES as ALGO_NAMES, algo_of
 from common.training import forward_args, parse_net_arch
 
 
@@ -42,7 +45,8 @@ def sh(cmd):
         raise RuntimeError(f"command failed: {' '.join(cmd)}")
 
 
-def main():
+def build_parser():
+    """walk_forward.py's arguments; experiment.py checks its varied flag against them."""
     p = argparse.ArgumentParser()
     p.add_argument("--outroot", default="runs/wf")
     p.add_argument("--ticker",  default=config.TICKER)
@@ -87,9 +91,20 @@ def main():
                    help="With --crossfit, skip the in-sample comparison meta-agent")
     p.add_argument("--no_vix", action="store_true",
                    help="Ablation: VIX inputs set to zero (same observation size)")
+    p.add_argument("--algo", default=None, choices=ALGO_NAMES,
+                   help="RL algorithm for the agents AND the meta-agent "
+                        f"(default {config.AGENT_ALGO}); common/algos.py")
+    p.add_argument("--agent_algo", default=None, choices=ALGO_NAMES,
+                   help="Algorithm for the agents only (overrides --algo)")
+    p.add_argument("--meta_algo", default=None, choices=ALGO_NAMES,
+                   help="Algorithm for the meta-agent only (overrides --algo)")
     p.add_argument("--vix_lag", type=int, default=None,
                    help=f"Days VIX lags the asset (default {config.VIX_LAG_DAYS})")
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = build_parser().parse_args()
     # Every script started below reads these in config.py, so the whole run uses
     # one VIX setting; each model's config.json records it and evaluation checks it.
     if args.no_vix:
@@ -97,12 +112,15 @@ def main():
     if args.vix_lag is not None:
         os.environ["HRL_VIX_LAG"] = str(args.vix_lag)
 
+    agent_algo = args.agent_algo or args.algo or config.AGENT_ALGO
+    meta_algo = args.meta_algo or args.algo or config.META_ALGO
     size0 = forward_args(argparse.Namespace(
         net_arch=args.net_arch, weight_decay=args.weight_decay, passes=args.passes0,
-        steps=args.steps0, quick=args.quick))
+        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo]
     size2 = forward_args(argparse.Namespace(
         net_arch=args.meta_net_arch, weight_decay=args.weight_decay,
-        passes=args.passes2, steps=args.steps2, quick=args.quick))
+        passes=args.passes2, steps=args.steps2, quick=args.quick)) \
+        + ["--algo", meta_algo]
 
     py = sys.executable
     t_start = time.time()
@@ -114,6 +132,13 @@ def main():
         d = os.path.join(args.outroot, f"fold{year}", f"seed{seed}")
         os.makedirs(d, exist_ok=True)
         if os.path.isfile(os.path.join(d, "phase2_returns.csv")):
+            have = (algo_of(os.path.join(d, "models", "aggressive_agent")),
+                    algo_of(os.path.join(d, "models", "phase2")))
+            if have != (agent_algo, meta_algo):
+                raise SystemExit(
+                    f"{d} already holds a finished cell trained with agents "
+                    f"{have[0]} / meta {have[1]}, not {agent_algo} / {meta_algo}. "
+                    "Use another --outroot for a different algorithm.")
             print(f"[{k}/{len(cells)}] fold{year}/seed{seed} — done, skip")
             continue
 

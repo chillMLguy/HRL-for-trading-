@@ -25,7 +25,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from common.data import load_prices, warm_start_date, trading_start_index, check_vix_settings
 from common.stats import ann_sharpe
@@ -39,7 +39,7 @@ def score(meta_path, warm, first, subagents, hmm, ann):
     with open(os.path.join(meta_path, "config.json")) as f:
         cfg = json.load(f)
     check_vix_settings(cfg, meta_path)
-    meta = SAC.load(os.path.join(meta_path, "best_model"))
+    meta = load_model(os.path.join(meta_path, "best_model"))
     env = meta_env_from_config(warm, subagents, hmm if cfg.get("use_hmm", True) else None,
                                cfg, cfg["cost_pct"], ann=ann, start_index=first,
                                eval_mode=True)
@@ -92,12 +92,14 @@ def main():
             name = f"{kind}_{seed}"
             if os.path.isfile(os.path.join(out, "models", name, "config.json")):
                 continue
-            # Same network, weight decay and steps as the run's own meta-agent of
-            # this kind; runs from before R19 used plain Adam (weight decay 0).
+            # Same algorithm, network, weight decay and steps as the run's own
+            # meta-agent of this kind; runs from before R19 used plain Adam
+            # (weight decay 0), runs before the algorithm study used SAC.
             arch = ",".join(str(h) for h in kcfg["net_arch"]) or "linear"
             same = ["--net_arch", arch,
                     "--weight_decay", str(kcfg.get("weight_decay", 0.0)),
-                    "--steps", str(args.steps or kcfg["timesteps"])]
+                    "--steps", str(args.steps or kcfg["timesteps"]),
+                    "--algo", kcfg.get("algo", "sac")]
             print(f"Training {name} ...", flush=True)
             subprocess.run(command + same + ["--seed", str(seed), flag,
                                              "--meta_dir", name],

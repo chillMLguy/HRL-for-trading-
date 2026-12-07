@@ -6,7 +6,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from env.trading_env import TradingEnv, AGENT_PRESETS
 from common.data import load_prices, warm_start_date, trading_start_index, check_vix_settings
@@ -195,7 +195,7 @@ def main():
                 check_vix_settings(acfg, f"{name} agent")
                 cost = acfg.get("cost_pct", cost)
         print(f"  Rolling out: {name} (cost {cost*1e4:.1f} bp)...")
-        model = SAC.load(path)
+        model = load_model(path)
         results[name] = rollout(model, prices, name, ann, cost,
                                 cnn_model_path, start_index=start_idx)
 

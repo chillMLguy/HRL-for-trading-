@@ -3,18 +3,19 @@ import json
 import os
 import warnings
 import multiprocessing as mp
+import time
 warnings.filterwarnings("ignore")
 
 import numpy as np
 
-from stable_baselines3 import SAC
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3.common.monitor import Monitor
 
 from env.trading_env import TradingEnv
 from common.data import load_prices, vix_settings
-from common.training import (add_training_args, arch_label, sac_policy_kwargs,
-                             training_settings, training_steps)
+from common.training import (add_training_args, arch_label, training_settings,
+                             training_steps)
+from common.algos import LABEL as ALGO_LABEL, add_algo_arg, algo_settings, make_model
 from common.callbacks import SharpeEvalCallback
 from config import AGENT_PRESETS
 import config
@@ -32,7 +33,7 @@ def _train_worker(args):
     """Top-level function (required for multiprocessing pickle)."""
     (agent_name, train_prices, eval_prices,
      outdir, seed, timesteps, net_arch, bars_per_year, cost_pct,
-     cnn_model_path, episode_bars, weight_decay, budget) = args
+     cnn_model_path, episode_bars, weight_decay, budget, algo) = args
 
     warnings.filterwarnings("ignore")
 
@@ -58,23 +59,13 @@ def _train_worker(args):
         eval_freq=max(timesteps // 20, 1000),
         best_model_save_path=model_dir, verbose=0)
 
-    model = SAC(
-        "MlpPolicy",
-        train_env,
-        learning_rate=3e-4,
-        buffer_size=min(100_000, timesteps),
-        batch_size=256,
-        gamma=0.99,
-        tau=0.005,
-        ent_coef="auto",
-        policy_kwargs=sac_policy_kwargs(net_arch, weight_decay),
-        tensorboard_log=log_dir,
-        seed=seed,
-        verbose=0,
-    )
+    model = make_model(algo, train_env, net_arch, weight_decay, timesteps, seed,
+                       tensorboard_log=log_dir)
 
+    t0 = time.time()
     model.learn(total_timesteps=timesteps, callback=eval_cb,
                 progress_bar=True)
+    train_seconds = time.time() - t0
     model.save(os.path.join(model_dir, "final_model"))
 
     # F9: persist exactly how this agent was trained
@@ -82,12 +73,14 @@ def _train_worker(args):
     with open(os.path.join(model_dir, "config.json"), "w") as f:
         json.dump({
             "agent": agent_name, "preset": preset, "seed": seed,
+            **algo_settings(algo, timesteps),
             **training_settings(net_arch, weight_decay, timesteps,
                                 len(train_prices), budget),
             "cost_pct": cost_pct, "bars_per_year": bars_per_year,
             "episode_bars": episode_bars, **vix_settings(),
             "reward": "quadratic_utility+dd_zones",
             "best_val_sharpe": eval_cb.best_sharpe,
+            "train_seconds": round(train_seconds, 1),
         }, f, indent=2)
 
     print(f"  [{agent_name}] done — best val Sharpe "
@@ -105,6 +98,7 @@ def main():
     parser.add_argument("--outdir",  default=".")
     parser.add_argument("--seed",    default=config.SEED, type=int)
     add_training_args(parser, config.AGENT_NET_ARCH, config.AGENT_PASSES)
+    add_algo_arg(parser, config.AGENT_ALGO, help_who="the agents")
     parser.add_argument("--workers", default=3, type=int)
     parser.add_argument("--agents", default=None, nargs="+",
                         choices=list(AGENT_PRESETS.keys()))
@@ -142,8 +136,8 @@ def main():
     print(f"\n=== Phase 0: Risk-ladder agents (R4) ===")
     print(f"  Ticker   : {args.ticker}   {args.start} → {args.end}")
     print(f"  Train: {len(train_prices)} bars | Val: {len(eval_prices)} bars")
-    print(f"  Network  : {arch_label(net_arch)}   weight decay {args.weight_decay:g}   "
-          f"steps {timesteps:,} ({budget})")
+    print(f"  Algorithm: {ALGO_LABEL[args.algo]}   Network: {arch_label(net_arch)}   "
+          f"weight decay {args.weight_decay:g}   steps {timesteps:,} ({budget})")
     print(f"  Cost/side: {args.cost_pct*100:.4f}%   "
           f"Episode bars: {args.episode_bars or 'full path'}")
     for name in selected:
@@ -155,7 +149,8 @@ def main():
     worker_args = [
         (name, train_prices, eval_prices,
          args.outdir, args.seed + i, timesteps, net_arch, bars_per_year,
-         args.cost_pct, cnn_model_path, args.episode_bars, args.weight_decay, budget)
+         args.cost_pct, cnn_model_path, args.episode_bars, args.weight_decay, budget,
+         args.algo)
         for i, name in enumerate(selected)
     ]
 

@@ -69,6 +69,10 @@ AGENT_PASSES   = 15        # agent steps = passes × agent training bars
 META_PASSES    = 15        # meta steps  = passes × meta training bars
 QUICK_PASSES   = 3         # --quick: a fast check that the pipeline runs
 MIN_STEPS      = 5_000     # floor for very short windows
+# RL algorithm of the agents and of the meta-agent: sac, td3, ddpg, ppo, a2c
+# (common/algos.py; run_all.py / walk_forward.py --algo, --agent_algo, --meta_algo)
+AGENT_ALGO     = "sac"
+META_ALGO      = "sac"
 
 # ── Sub-agent risk ladder (F5/R4) ────────
 # Reward:  r = REWARD_SCALE·(net_ret − ½·lam_var·net_ret²) − dd_penalty

@@ -24,8 +24,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
-
+from common.algos import add_algo_arg, algo_of, load_model
 from common.crossfit import fold_edges, stream_path
 from common.data import load_prices, vix_settings, check_vix_dir
 from common.training import add_training_args, forward_args
@@ -50,7 +49,7 @@ def propose_block(fold_dir, prices, start, end, cost_pct, ann):
     for name in AGENT_ORDER:
         agent_dir = os.path.join(fold_dir, "models", f"{name}_agent")
         check_vix_dir(agent_dir, f"{name} agent in {fold_dir}")
-        model = SAC.load(os.path.join(agent_dir, "best_model"))
+        model = load_model(os.path.join(agent_dir, "best_model"))
         env = TradingEnv(warm, preset=name, bars_per_year=ann, cost_pct=cost_pct,
                          eval_mode=True, start_index=first)
         obs, _ = env.reset()
@@ -92,6 +91,7 @@ def main():
     # The fold agents are trained like the final agents: same network, weight
     # decay and passes, so a shorter fold window gets proportionally fewer steps.
     add_training_args(p, config.AGENT_NET_ARCH, config.AGENT_PASSES)
+    add_algo_arg(p, config.AGENT_ALGO, help_who="the fold agents")
     p.add_argument("--data_csv", default=config.DATA_CSV)
     args = p.parse_args()
 
@@ -109,7 +109,7 @@ def main():
     os.makedirs(root, exist_ok=True)
 
     py = sys.executable
-    size = forward_args(args)
+    size = forward_args(args) + ["--algo", args.algo]
     base = ["--ticker", args.ticker, "--interval", args.interval,
             "--data_csv", args.data_csv]
 
@@ -126,6 +126,10 @@ def main():
               f"propose {fit_end} to {last} ===", flush=True)
 
         if os.path.isfile(part_path):
+            had = algo_of(os.path.join(fold_dir, "models", f"{AGENT_ORDER[0]}_agent"))
+            if had != args.algo:
+                raise SystemExit(f"{fold_dir} holds {had} fold agents, not {args.algo}. "
+                                 "Use another run folder for a different algorithm.")
             print("  already finished, skipping")
         else:
             fold_seed = args.seed + 1000 * k
@@ -148,6 +152,7 @@ def main():
         json.dump({"folds": args.folds, "min_train_frac": args.min_train_frac,
                    "train_start": args.train_start, "train_end": args.train_end,
                    "cost_pct": args.cost_pct, "seed": args.seed, **vix_settings(),
+                   "algo": args.algo,
                    "net_arch": args.net_arch, "weight_decay": args.weight_decay,
                    "passes": args.passes, "steps": args.steps, "quick": args.quick,
                    "agent_order": AGENT_ORDER, "blocks": blocks}, f, indent=2)

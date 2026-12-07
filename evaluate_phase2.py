@@ -22,7 +22,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from env.meta_env import load_subagents, detect_cnn_path, meta_env_from_config
 from evaluate_agents import (buy_and_hold, vol_target_buy_and_hold,
@@ -127,7 +127,7 @@ def main():
     if not os.path.isfile(meta_path + ".zip"):
         print(f"\n  ERROR: meta-agent not found at {meta_path}.zip.")
         return
-    meta_model = SAC.load(meta_path)
+    meta_model = load_model(meta_path)
     print(f"  Meta-agent loaded ← {meta_path}.zip")
 
     cfg_path = os.path.join(args.modeldir, "models", "phase2", "config.json")
@@ -167,7 +167,7 @@ def main():
             prices, subagents, hmm if leaked_cfg.get("use_hmm", True) else None,
             leaked_cfg, cost, ann=ann, start_index=start_idx, eval_mode=True,
             cnn_model_path=cnn_path)
-        results[LEAKED_NAME] = run_meta_agent(SAC.load(leaked_path), leaked_env)
+        results[LEAKED_NAME] = run_meta_agent(load_model(leaked_path), leaked_env)
         eq = results[LEAKED_NAME]["equity"]
         print(f"    Final equity: {eq[-1]:.4f}  ({(eq[-1]/eq[0]-1)*100:+.2f}%)")
 

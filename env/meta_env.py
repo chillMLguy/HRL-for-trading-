@@ -1,7 +1,8 @@
 """
 Phase 2 — Meta-RL environment (rewritten: F2/F3/F8 fixes + R1/R2/R3).
 
-A learned SAC meta-agent blends the FROZEN Phase 0 sub-agents.  Changes vs the
+A learned meta-agent (SAC unless --algo says otherwise, common/algos.py) blends
+the FROZEN Phase 0 sub-agents.  Changes vs the
 original version:
 
   * F3 — each frozen sub-agent now observes its OWN shadow book (position /
@@ -47,7 +48,7 @@ import numpy as np
 import pandas as pd
 import gymnasium as gym
 from gymnasium import spaces
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from env.trading_env import TradingEnv, VIX_FEATURES
 from common.data import check_vix_dir
@@ -69,13 +70,13 @@ def softmax_weights(action, logit_scale=2.0):
 
 
 def load_subagents(modeldir, agent_order=AGENT_ORDER, verbose=True):
-    """Load frozen Phase 0 SAC sub-agents from <modeldir>/models/<name>_agent/."""
+    """Load the frozen Phase 0 agents from <modeldir>/models/<name>_agent/."""
     agents = {}
     for name in agent_order:
         path = os.path.join(modeldir, "models", f"{name}_agent", "best_model")
         if os.path.isfile(path + ".zip"):
             check_vix_dir(os.path.dirname(path), f"{name} agent")
-            agents[name] = SAC.load(path)
+            agents[name] = load_model(path)
             if verbose:
                 print(f"    ✓  sub-agent {name}")
         elif verbose:
@@ -161,7 +162,7 @@ class MetaTradingEnv(gym.Env):
     Parameters
     ----------
     prices          : pd.Series — price series (warm history + trading window)
-    subagents       : dict name → frozen SAC model
+    subagents       : dict name → frozen agent model
     hmm_detector    : fitted HMMRegimeDetector (or None)
     ann             : bars_per_year
     cost_pct        : one-way transaction cost

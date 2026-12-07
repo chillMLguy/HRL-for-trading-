@@ -7,6 +7,10 @@ configuration.
         --train_start 1993-02-01 --train_end 2023-12-31 \
         --test_start 2024-01-01 --test_end 2024-12-31
 
+RL algorithm (common/algos.py), SAC by default:
+    --algo td3                        agents and meta-agent
+    --agent_algo ppo --meta_algo sac  each level separately
+
 Network size, weight decay and training length (R19), defaults in config.py:
     --net_arch 32,32  --meta_net_arch 32,32  --weight_decay 0.01
     --passes0 15  --passes2 15        steps = passes × training bars
@@ -23,6 +27,7 @@ import subprocess
 import sys
 
 import config
+from common.algos import NAMES as ALGO_NAMES
 from common.training import forward_args, parse_net_arch
 
 
@@ -68,6 +73,13 @@ def main():
                    help="With --crossfit, skip the in-sample comparison meta-agent")
     p.add_argument("--no_vix", action="store_true",
                    help="Ablation: VIX inputs set to zero (same observation size)")
+    p.add_argument("--algo", default=None, choices=ALGO_NAMES,
+                   help="RL algorithm for the agents AND the meta-agent "
+                        f"(default {config.AGENT_ALGO}); common/algos.py")
+    p.add_argument("--agent_algo", default=None, choices=ALGO_NAMES,
+                   help="Algorithm for the agents only (overrides --algo)")
+    p.add_argument("--meta_algo", default=None, choices=ALGO_NAMES,
+                   help="Algorithm for the meta-agent only (overrides --algo)")
     p.add_argument("--vix_lag", type=int, default=None,
                    help=f"Days VIX lags the asset (default {config.VIX_LAG_DAYS})")
     args = p.parse_args()
@@ -81,12 +93,15 @@ def main():
     py = sys.executable
     os.makedirs(args.outdir, exist_ok=True)
     base = ["--data_csv", args.data_csv, "--ticker", args.ticker]
+    agent_algo = args.agent_algo or args.algo or config.AGENT_ALGO
+    meta_algo = args.meta_algo or args.algo or config.META_ALGO
     size0 = forward_args(argparse.Namespace(
         net_arch=args.net_arch, weight_decay=args.weight_decay, passes=args.passes0,
-        steps=args.steps0, quick=args.quick))
+        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo]
     size2 = forward_args(argparse.Namespace(
         net_arch=args.meta_net_arch, weight_decay=args.weight_decay,
-        passes=args.passes2, steps=args.steps2, quick=args.quick))
+        passes=args.passes2, steps=args.steps2, quick=args.quick)) \
+        + ["--algo", meta_algo]
 
     p0 = [py, "train_agents.py", "--start", args.train_start,
           "--end", args.train_end, "--outdir", args.outdir,

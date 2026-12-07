@@ -50,6 +50,7 @@ from scipy import stats as sps
 
 import config
 from aggregate_results import aggregate
+from common.algos import LABEL as ALGO_LABEL
 from common.stats import (bootstrap_sharpe_ci, bootstrap_sharpe_diff_pvalue,
                           compute_metrics, max_drawdown, probabilistic_sharpe)
 
@@ -279,6 +280,14 @@ def load_runs(paths):
         return (0 if len(folds) > 1 else 1 if not run["wf_cells"] else 2, -steps,
                 run["id"])
     return sorted(runs, key=rank)
+
+
+def run_algos(run):
+    """(agent algorithm, meta algorithm) of a run; models without one are SAC."""
+    cell = run["cells"][0]
+    agent = next((c for c in cell["agent_cfg"].values() if c), {})
+    name = lambda c: ALGO_LABEL.get(c.get("algo", "sac"), c.get("algo", "sac"))
+    return name(agent), name(cell["meta_cfg"])
 
 
 def run_steps(run):
@@ -1303,8 +1312,8 @@ def section_agents(run, window):
               fig_positions_on_price(run, run["agent_pos"], names), "full"),
     ]
     return {"id": "agents", "title": "Single agents",
-            "intro": "Phase 0: the frozen SAC agents on the risk ladder, each "
-                     "traded alone on the test window.", "blocks": blocks}
+            "intro": f"Phase 0: the frozen {run_algos(run)[0]} agents on the risk "
+                     "ladder, each traded alone on the test window.", "blocks": blocks}
 
 
 def section_models(run, window, tests):
@@ -1454,6 +1463,7 @@ def section_details(run):
         ("Test window", run_window(run)),
         ("Trading days", len(run["returns"])),
         ("Ticker", meta.get("ticker", config.TICKER)),
+        ("RL algorithm", "{} agents, {} meta-agent".format(*run_algos(run))),
         ("Agent steps", f"{p0:,}" if p0 else "unknown"),
         ("Meta-agent steps", f"{p2:,}" if p2 else "unknown"),
     ]

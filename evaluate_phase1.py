@@ -17,7 +17,7 @@ warnings.filterwarnings("ignore")
 
 import numpy as np
 import pandas as pd
-from stable_baselines3 import SAC
+from common.algos import load_model
 
 from env.trading_env import TradingEnv, AGENT_PRESETS
 from env.shadow import ShadowBooks
@@ -203,7 +203,7 @@ def main():
             args.modeldir, "models", f"{name}_agent", "best_model")
         if os.path.isfile(model_path + ".zip"):
             check_vix_dir(os.path.dirname(model_path), f"{name} agent")
-            agents[name] = SAC.load(model_path)
+            agents[name] = load_model(model_path)
             print(f"    ✓  {name}")
         else:
             print(f"    ✗  {name} — NOT FOUND, will use action=0")

@@ -23,12 +23,12 @@ Outputs (under <outdir>/models/<meta_dir>/, phase2 by default):
 import argparse
 import json
 import os
+import time
 import warnings
 warnings.filterwarnings("ignore")
 
 import numpy as np
 
-from stable_baselines3 import SAC
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3.common.monitor import Monitor
 
@@ -38,8 +38,9 @@ from regime.allocators import AGENT_ORDER
 from common.crossfit import load_stream, stream_arrays, stream_windows
 from common.data import load_prices, vix_settings
 from common.callbacks import SharpeEvalCallback
-from common.training import (add_training_args, arch_label, sac_policy_kwargs,
-                             training_settings, training_steps)
+from common.training import (add_training_args, arch_label, training_settings,
+                             training_steps)
+from common.algos import LABEL as ALGO_LABEL, add_algo_arg, algo_settings, make_model
 import config
 
 
@@ -80,6 +81,7 @@ def main():
 
     # Network size, weight decay and training length (R19)
     add_training_args(p, config.META_NET_ARCH, config.META_PASSES)
+    add_algo_arg(p, config.META_ALGO, help_who="the meta-agent")
 
     # Meta design (R1/R2/R3) — defaults from config.py
     p.add_argument("--no_cash", action="store_true",
@@ -141,8 +143,8 @@ def main():
         n_folds = None
     print(f"  Train: {n_train} bars | Val: {n_val} bars")
     timesteps, budget = training_steps(n_train, args.passes, args.steps, args.quick)
-    print(f"  Network: {arch_label(net_arch)}   weight decay {args.weight_decay:g}   "
-          f"steps {timesteps:,} ({budget})")
+    print(f"  Algorithm: {ALGO_LABEL[args.algo]}   Network: {arch_label(net_arch)}   "
+          f"weight decay {args.weight_decay:g}   steps {timesteps:,} ({budget})")
 
     subagents = {}
     if not args.crossfit:
@@ -213,16 +215,12 @@ def main():
           f"action dim: {train_env.action_space.shape[0]}")
     print("  Training meta-agent ...")
 
-    model = SAC(
-        "MlpPolicy", train_env,
-        learning_rate=3e-4,
-        buffer_size=min(100_000, timesteps),
-        batch_size=256, gamma=0.99, tau=0.005, ent_coef="auto",
-        policy_kwargs=sac_policy_kwargs(net_arch, args.weight_decay),
-        tensorboard_log=log_dir, seed=args.seed, verbose=0,
-    )
+    model = make_model(args.algo, train_env, net_arch, args.weight_decay, timesteps,
+                       args.seed, tensorboard_log=log_dir)
+    t0 = time.time()
     model.learn(total_timesteps=timesteps, callback=eval_cb,
                 progress_bar=True)
+    train_seconds = time.time() - t0
     model.save(os.path.join(out_dir, "final_model"))
 
     cfg = {
@@ -230,6 +228,7 @@ def main():
         "train_start": args.train_start, "train_end": args.train_end,
         "interval": args.interval, "bars_per_year": ann,
         "cost_pct": args.cost_pct, "seed": args.seed, **vix_settings(),
+        **algo_settings(args.algo, timesteps),
         **training_settings(net_arch, args.weight_decay, timesteps, n_train, budget),
         "use_cash": use_cash, "vol_target": args.vol_target,
         "vol_target_cap": args.vol_target_cap,
@@ -246,6 +245,7 @@ def main():
         "train_bars": n_train, "val_bars": n_val,
         "obs_dim": int(train_env.observation_space.shape[0]),
         "best_val_sharpe": eval_cb.best_sharpe,
+        "train_seconds": round(train_seconds, 1),
     }
     with open(os.path.join(out_dir, "config.json"), "w") as f:
         json.dump(cfg, f, indent=2)

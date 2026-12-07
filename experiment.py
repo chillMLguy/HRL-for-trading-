@@ -1,0 +1,258 @@
+"""
+Run a controlled comparison: one walk-forward setting varied, everything else fixed.
+
+    python experiment.py --outroot runs/exp_algos --vary algo sac td3 ddpg ppo a2c \\
+        --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit
+
+--vary NAME V1 V2 ...   the walk_forward.py flag to vary (without the dashes) and
+                        its values.  On/off flags take the values on and off, e.g.
+                        --vary no_hmm off on.
+Every other argument goes to walk_forward.py unchanged, for every variant.
+
+Each variant gets its own walk-forward folder <outroot>/<label>/fold<Y>/seed<S>/.
+By default the cells are interleaved (fold 2020 seed 0 for every variant, then
+seed 1, ...), so a stopped experiment still compares the variants on the same
+cells.  Rerun the same command to resume: finished cells are skipped.  When all
+cells are done the script pools each variant (aggregate_results.py) and writes the
+comparison dashboard (compare_dashboard.py).
+
+Options:
+  --labels L1 L2 ...     names for the variants (default: the values)
+  --baseline LABEL       the variant the others are tested against (default: first)
+  --reuse LABEL=PATH     take this variant's cells from an existing walk-forward
+                         folder (e.g. sac=runs/wf_2020_2025); its finished cells must
+                         have the settings this experiment asks for, or it stops
+  --order cells|variants interleave cells (default) or finish one variant first
+  --dry_run              print the commands and stop
+  --report_only          skip training: aggregate and rebuild the dashboard
+  --keep_going           note a failed cell and continue with the next one
+  --force                run even if a reused folder's settings differ
+"""
+import argparse
+import csv
+import datetime as dt
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+import walk_forward
+from common.experiment import (EXPERIMENT_FILE, LOG_FILE, cell_done, cell_settings,
+                               finished_cells, intended_settings, settings_mismatch,
+                               variant_flags, variant_label)
+
+
+def parse():
+    p = argparse.ArgumentParser(
+        description="Compare variants of one walk-forward setting",
+        epilog="All other arguments are passed to walk_forward.py.")
+    p.add_argument("--outroot", required=True)
+    p.add_argument("--vary", nargs="+", required=True, metavar=("NAME", "VALUE"),
+                   help="walk_forward.py flag name and its values")
+    p.add_argument("--labels", nargs="+", default=None)
+    p.add_argument("--baseline", default=None)
+    p.add_argument("--reuse", action="append", default=[], metavar="LABEL=PATH")
+    p.add_argument("--order", choices=["cells", "variants"], default="cells")
+    p.add_argument("--dry_run", action="store_true")
+    p.add_argument("--report_only", action="store_true")
+    p.add_argument("--keep_going", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--dashboard", default=None,
+                   help="Comparison HTML (default <outroot>/comparison.html)")
+    args, rest = p.parse_known_args()
+    if len(args.vary) < 2:
+        p.error("--vary needs a flag name and at least one value")
+    return args, rest
+
+
+def plan(args, rest):
+    factor, values = args.vary[0].lstrip("-"), args.vary[1:]
+    wf_parser = walk_forward.build_parser()
+    actions = {a.dest: a for a in wf_parser._actions}
+    if factor not in actions or factor in ("outroot", "help"):
+        raise SystemExit(f"walk_forward.py has no --{factor} to vary.")
+    if any(tok == f"--{factor}" or tok.startswith(f"--{factor}=") for tok in rest):
+        raise SystemExit(f"--{factor} is the varied setting: remove it from the "
+                         "other arguments.")
+    if "--outroot" in rest:
+        raise SystemExit("Use the experiment's --outroot only.")
+    store_true = actions[factor].nargs == 0
+    labels = args.labels or [variant_label(factor, v) for v in values]
+    if len(labels) != len(values) or len(set(labels)) != len(labels):
+        raise SystemExit("--labels needs one distinct label per value.")
+
+    # Years and seeds: the experiment loops over them itself
+    cells = argparse.ArgumentParser(add_help=False)
+    cells.add_argument("--years", type=int, nargs="+", default=None)
+    cells.add_argument("--seeds", type=int, nargs="+", default=None)
+    cell_args, shared = cells.parse_known_args(rest)
+    defaults = wf_parser.parse_args(["--outroot", "x"] + shared)   # validates `shared`
+    years = cell_args.years or defaults.years
+    seeds = cell_args.seeds or defaults.seeds
+
+    reuse = {}
+    for item in args.reuse:
+        if "=" not in item:
+            raise SystemExit(f"--reuse takes LABEL=PATH, got {item!r}")
+        lab, path = item.split("=", 1)
+        if lab not in labels:
+            raise SystemExit(f"--reuse {lab}: no variant has that label ({labels})")
+        reuse[lab] = os.path.normpath(path)
+
+    variants = []
+    for lab, val in zip(labels, values):
+        flags = variant_flags(factor, val, store_true)
+        wf_args = wf_parser.parse_args(["--outroot", "x"] + shared + flags)
+        variants.append({"label": lab, "value": val, "flags": flags,
+                         "root": reuse.get(lab, os.path.join(args.outroot, lab)),
+                         "reused": lab in reuse,
+                         "settings": intended_settings(wf_args)})
+    baseline = args.baseline or labels[0]
+    if baseline not in labels:
+        raise SystemExit(f"--baseline {baseline}: not one of {labels}")
+    return {"name": os.path.basename(os.path.normpath(args.outroot)),
+            "factor": factor, "baseline": baseline, "variants": variants,
+            "years": years, "seeds": seeds, "walk_forward_args": shared}
+
+
+def check_reused(exp, force):
+    """A reused folder only joins the comparison if its cells match the plan."""
+    problems = []
+    for v in exp["variants"]:
+        if not v["reused"]:
+            continue
+        cells = finished_cells(v["root"])
+        if not cells:
+            continue
+        for key, have, want in settings_mismatch(cell_settings(next(iter(cells.values()))),
+                                                 v["settings"]):
+            problems.append(f"  {v['label']} ({v['root']}): {key} is {have!r}, "
+                            f"the experiment asks for {want!r}")
+    if problems:
+        msg = "Reused results do not match this experiment:\n" + "\n".join(problems)
+        if not force:
+            raise SystemExit(msg + "\nRun it as a new variant, or pass --force.")
+        print("WARNING " + msg)
+
+
+def result_args(argv):
+    """walk_forward arguments that change results (--workers only changes speed)."""
+    out, skip = [], False
+    for tok in argv:
+        if skip:
+            skip = False
+        elif tok == "--workers":
+            skip = True
+        elif not tok.startswith("--workers="):
+            out.append(tok)
+    return out
+
+
+def save_experiment(outroot, exp, command):
+    path = os.path.join(outroot, EXPERIMENT_FILE)
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    if os.path.isfile(path):
+        with open(path) as f:
+            old = json.load(f)
+        if (old["factor"] != exp["factor"]
+                or result_args(old["walk_forward_args"])
+                != result_args(exp["walk_forward_args"])):
+            raise SystemExit(
+                f"{path} is an experiment on --{old['factor']} with walk_forward "
+                f"arguments {old['walk_forward_args']}. Use a new --outroot for a "
+                "different comparison.")
+        known = {v["label"] for v in exp["variants"]}
+        exp["variants"] += [v for v in old["variants"] if v["label"] not in known]
+        exp["years"] = sorted(set(old["years"]) | set(exp["years"]))
+        exp["seeds"] = sorted(set(old["seeds"]) | set(exp["seeds"]))
+        exp["created"] = old.get("created", now)
+    else:
+        exp["created"] = now
+    exp["updated"] = now
+    exp["command"] = command
+    os.makedirs(outroot, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(exp, f, indent=2)
+
+
+def log_cell(outroot, label, year, seed, seconds, status):
+    path = os.path.join(outroot, LOG_FILE)
+    new = not os.path.isfile(path)
+    with open(path, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["variant", "fold", "seed", "minutes", "status", "finished"])
+        w.writerow([label, year, seed, round(seconds / 60, 2), status,
+                    dt.datetime.now().isoformat(timespec="seconds")])
+
+
+def main():
+    args, rest = parse()
+    exp = plan(args, rest)
+    command = "python " + " ".join(shlex.quote(a) for a in sys.argv)
+    py = sys.executable
+
+    steps = [(y, s, v) for y in exp["years"] for s in exp["seeds"]
+             for v in exp["variants"]]
+    if args.order == "variants":
+        steps.sort(key=lambda t: [x["label"] for x in exp["variants"]].index(t[2]["label"]))
+    todo = [t for t in steps if not cell_done(t[2]["root"], t[0], t[1])]
+
+    print(f"Experiment {exp['name']}: --{exp['factor']} over "
+          f"{', '.join(v['label'] for v in exp['variants'])} "
+          f"(baseline {exp['baseline']})")
+    print(f"  test years {exp['years']}, seeds {exp['seeds']}: {len(steps)} cells, "
+          f"{len(steps) - len(todo)} already finished")
+    print(f"  shared walk_forward arguments: {' '.join(exp['walk_forward_args']) or '(defaults)'}")
+
+    def wf_command(year, seed, v):
+        return ([py, "walk_forward.py", "--outroot", v["root"], "--years", str(year),
+                 "--seeds", str(seed)] + exp["walk_forward_args"] + v["flags"])
+
+    if args.dry_run:
+        for year, seed, v in todo:
+            print("  $", " ".join(shlex.quote(a) for a in wf_command(year, seed, v)))
+        return
+
+    check_reused(exp, args.force)
+    save_experiment(args.outroot, exp, command)
+
+    failed = []
+    if not args.report_only:
+        times = []
+        for k, (year, seed, v) in enumerate(todo, 1):
+            eta = ""
+            if times:
+                left = sum(times) / len(times) * (len(todo) - k + 1)
+                eta = f"  (about {left / 3600:.1f} h left)"
+            print(f"\n{'#' * 72}\n# [{k}/{len(todo)}] {v['label']}  fold{year}/seed{seed}"
+                  f"{eta}\n{'#' * 72}", flush=True)
+            t0 = time.time()
+            r = subprocess.run(wf_command(year, seed, v))
+            took = time.time() - t0
+            if r.returncode != 0:
+                log_cell(args.outroot, v["label"], year, seed, took, "failed")
+                failed.append((v["label"], year, seed))
+                if not args.keep_going:
+                    raise SystemExit(f"{v['label']} fold{year}/seed{seed} failed. Fix it "
+                                     "and rerun the same command to resume.")
+                continue
+            times.append(took)
+            log_cell(args.outroot, v["label"], year, seed, took, "done")
+
+    print("\nPooling each variant ...")
+    for v in exp["variants"]:
+        if finished_cells(v["root"]):
+            subprocess.run([py, "aggregate_results.py", "--root", v["root"]],
+                           stdout=subprocess.DEVNULL, check=False)
+    out = args.dashboard or os.path.join(args.outroot, "comparison.html")
+    subprocess.run([py, "compare_dashboard.py", "--experiment", args.outroot,
+                    "--out", out], check=False)
+    if failed:
+        print(f"\n{len(failed)} cell(s) failed: {failed}. Rerun to retry them.")
+
+
+if __name__ == "__main__":
+    main()
