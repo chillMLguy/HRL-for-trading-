@@ -1469,8 +1469,7 @@ def section_details(run):
     items.append(("Weight decay", "0 (Adam, before R19)" if wd is None
                   else f"{wd:g} (AdamW)"))
     if meta.get("use_vix") is not None:
-        items.append(("VIX inputs", f"{meta.get('vix_ticker', '^VIX')}, "
-                      f"{meta.get('vix_lag_days', '?')}-day lag"
+        items.append(("VIX inputs", f"on, {meta.get('vix_lag_days', '?')}-day lag"
                       if meta["use_vix"] else "off"))
     items.append(("Transaction cost", f"{cell['cost'] * 1e4:.1f} bp per side"))
     if not run["wf_cells"]:

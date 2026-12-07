@@ -89,9 +89,6 @@ def main():
                    help="Ablation: VIX inputs set to zero (same observation size)")
     p.add_argument("--vix_lag", type=int, default=None,
                    help=f"Days VIX lags the asset (default {config.VIX_LAG_DAYS})")
-    p.add_argument("--vix_ticker", default=None,
-                   help="Volatility index column for the VIX features: ^VIX "
-                        f"(default {config.VIX_TICKER}) or DVOL (BTC implied vol)")
     args = p.parse_args()
     # Every script started below reads these in config.py, so the whole run uses
     # one VIX setting; each model's config.json records it and evaluation checks it.
@@ -99,8 +96,6 @@ def main():
         os.environ["HRL_USE_VIX"] = "0"
     if args.vix_lag is not None:
         os.environ["HRL_VIX_LAG"] = str(args.vix_lag)
-    if args.vix_ticker is not None:
-        os.environ["HRL_VIX_TICKER"] = args.vix_ticker
 
     size0 = forward_args(argparse.Namespace(
         net_arch=args.net_arch, weight_decay=args.weight_decay, passes=args.passes0,

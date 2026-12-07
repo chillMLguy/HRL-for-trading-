@@ -5,12 +5,9 @@
 import os
 
 TICKER     = "SPY"
+VIX_TICKER = "^VIX"
 INTERVAL   = "1d"
 
-# Other assets: pass --ticker and --data_csv to run_all.py / walk_forward.py, e.g.
-# --ticker BTC-USD --data_csv data/btc_vix.csv (download_data.py puts crypto on the
-# NYSE calendar, so the √252 annualization holds for every asset).
-#
 # Local data cache: Date + one column per ticker (SPY, ^VIX).  All scripts read
 # prices and VIX from this file instead of hitting yfinance — one download,
 # identical data for every fold/seed/rerun.  Create it with:
@@ -30,14 +27,7 @@ USE_VIX        = os.environ.get("HRL_USE_VIX", "1") != "0"
 # decision at SPY's close uses the VIX close of the previous day by default
 # (strictly no look-ahead).  Set 0 to use the same-day VIX close.
 VIX_LAG_DAYS   = int(os.environ.get("HRL_VIX_LAG", "1"))
-# Which volatility index fills the four VIX features: a column of the data cache.
-# "^VIX" (default; for BTC it is the equity-market fear gauge, a macro input) or
-# "DVOL" (Deribit's BTC implied-vol index, the asset's own "VIX", from March 2021;
-# download_data.py --dvol BTC).  run_all.py / walk_forward.py --vix_ticker set it.
-VIX_TICKER     = os.environ.get("HRL_VIX_TICKER", "^VIX")
-# vix_level = ln(index / its typical level); DVOL runs about three times the VIX.
-VIX_REF_LEVELS = {"^VIX": 20.0, "DVOL": 60.0}
-VIX_REF_LEVEL  = VIX_REF_LEVELS.get(VIX_TICKER, 20.0)
+VIX_REF_LEVEL  = 20.0      # vix_level = ln(VIX / 20)
 VIX_REL_WINDOW = 252       # vix_rel   = ln(VIX / median of the previous 252 days)
 VIX_CHG_DAYS   = 5         # vix_chg   = ln(VIX / VIX 5 days earlier)
 

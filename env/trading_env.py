@@ -32,10 +32,6 @@ Observation space (24 features):
   VIX (branch spy-vix; zeros when config.USE_VIX is False or vix=False).  VIX_t
   is the VIX close of bar t − VIX_LAG_DAYS (default 1: the VIX close is set 15
   minutes after SPY's, so the same-day value is not known at SPY's close):
-  VIX here is the index named by config.VIX_TICKER: ^VIX by default, or DVOL
-  (BTC implied vol), whose reference level is 60 instead of 20.  With ^VIX on a
-  non-equity asset (BTC) vrp is a cross-asset spread, equity implied vol minus the
-  asset's realized vol, not a variance risk premium.
   [20] vix_level     — ln(VIX_t / 20), clipped [-2, 2]
   [21] vix_rel       — ln(VIX_t / median VIX of the previous 252 bars), clipped [-2, 2]
   [22] vix_chg       — ln(VIX_t / VIX_{t-5}), clipped [-2, 2]
