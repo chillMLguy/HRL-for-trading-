@@ -1,0 +1,54 @@
+{
+  "folds": 4,
+  "min_train_frac": 0.5,
+  "train_start": "1993-02-01",
+  "train_end": "2020-12-31",
+  "cost_pct": 0.0002,
+  "seed": 0,
+  "use_vix": true,
+  "vix_lag_days": 1,
+  "vix_ticker": "^VIX",
+  "net_arch": [
+    32,
+    32
+  ],
+  "weight_decay": 0.01,
+  "passes": 15.0,
+  "steps": 0,
+  "quick": false,
+  "agent_order": [
+    "aggressive",
+    "balanced",
+    "conservative"
+  ],
+  "blocks": [
+    {
+      "fold": 1,
+      "fit_start": "1993-02-01",
+      "fit_end": "2007-01-16",
+      "block_start": "2007-01-16",
+      "block_last": "2010-07-12"
+    },
+    {
+      "fold": 2,
+      "fit_start": "1993-02-01",
+      "fit_end": "2010-07-13",
+      "block_start": "2010-07-13",
+      "block_last": "2014-01-07"
+    },
+    {
+      "fold": 3,
+      "fit_start": "1993-02-01",
+      "fit_end": "2014-01-08",
+      "block_start": "2014-01-08",
+      "block_last": "2017-07-05"
+    },
+    {
+      "fold": 4,
+      "fit_start": "1993-02-01",
+      "fit_end": "2017-07-06",
+      "block_start": "2017-07-06",
+      "block_last": "2020-12-30"
+    }
+  ]
+}

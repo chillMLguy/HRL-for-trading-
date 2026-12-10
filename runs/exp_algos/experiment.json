@@ -1,0 +1,162 @@
+{
+  "name": "exp_algos",
+  "factor": "algo",
+  "baseline": "sac",
+  "variants": [
+    {
+      "label": "sac",
+      "value": "sac",
+      "flags": [
+        "--algo",
+        "sac"
+      ],
+      "root": "runs/wf_2020_2025",
+      "reused": true,
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "td3",
+      "value": "td3",
+      "flags": [
+        "--algo",
+        "td3"
+      ],
+      "root": "runs/exp_algos/td3",
+      "reused": false,
+      "settings": {
+        "agent_algo": "td3",
+        "meta_algo": "td3",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "ddpg",
+      "value": "ddpg",
+      "flags": [
+        "--algo",
+        "ddpg"
+      ],
+      "root": "runs/exp_algos/ddpg",
+      "reused": false,
+      "settings": {
+        "agent_algo": "ddpg",
+        "meta_algo": "ddpg",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "ppo",
+      "value": "ppo",
+      "flags": [
+        "--algo",
+        "ppo"
+      ],
+      "root": "runs/exp_algos/ppo",
+      "reused": false,
+      "settings": {
+        "agent_algo": "ppo",
+        "meta_algo": "ppo",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    }
+  ],
+  "years": [
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "walk_forward_args": [
+    "--crossfit",
+    "--cost_pct",
+    "0.00002"
+  ],
+  "created": "2026-12-07T23:17:54",
+  "updated": "2026-12-07T23:17:54",
+  "command": "python experiment.py --outroot runs/exp_algos --vary algo sac td3 ddpg ppo --reuse sac=runs/wf_2020_2025 --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit --cost_pct 0.00002"
+}

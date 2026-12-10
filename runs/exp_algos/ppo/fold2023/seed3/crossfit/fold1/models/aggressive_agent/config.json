@@ -1,0 +1,44 @@
+{
+  "agent": "aggressive",
+  "preset": {
+    "lam_var": 2.0,
+    "max_pos": 1.0,
+    "dd_free": 0.04,
+    "dd_max": 0.2
+  },
+  "seed": 1003,
+  "algo": "ppo",
+  "algo_family": "on-policy",
+  "algo_kwargs": {
+    "learning_rate": 0.0003,
+    "gamma": 0.99,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "n_epochs": 10,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.0,
+    "vf_coef": 0.5,
+    "max_grad_norm": 0.5
+  },
+  "activation": "relu",
+  "net_arch": [
+    32,
+    32
+  ],
+  "weight_decay": 0.01,
+  "optimizer": "AdamW",
+  "timesteps": 45195,
+  "train_bars": 3013,
+  "passes": 15.0,
+  "budget": "15 passes",
+  "cost_pct": 2e-05,
+  "bars_per_year": 252,
+  "episode_bars": 504,
+  "use_vix": true,
+  "vix_lag_days": 1,
+  "vix_ticker": "^VIX",
+  "reward": "quadratic_utility+dd_zones",
+  "best_val_sharpe": 0.9506538934336541,
+  "train_seconds": 9.5
+}
