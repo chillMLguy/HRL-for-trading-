@@ -240,6 +240,48 @@ python compare_dashboard.py --runs runs/wf_2020_2025 runs/exp_algos/td3 --labels
 
 The comparison uses only the (test year, seed) cells every variant has finished. Its
 selector also opens each variant's own full dashboard, the view `dashboard.py` gives.
+Every variant is also tested against its own **fixed split** (equal weight on each agent
+and on cash, same agents, overlay and costs): "Meta − fixed split" is what allocating adds.
+
+Give `--vary` twice for a full grid. The reward study (3 agent rewards × 3 meta rewards):
+
+```bash
+python experiment.py --outroot runs/exp_rewards \
+    --vary agent_reward utility downside dsr --vary meta_reward dsr utility dir \
+    --reuse utility_dsr=runs/wf_2020_2025 \
+    --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit
+```
+
+Variants that differ only in meta-agent settings share their agents: per cell, one variant
+trains the agents, HMM and cross-fit data and the others copy them
+(`walk_forward.py --agents_from`, which checks that the saved agents have the same settings).
+That trains 3 agent sets instead of 9 and makes the meta-reward comparison paired.
+`--no_share` turns it off. With two factors the comparison gets a Grid section: heatmaps
+over both settings and each setting's main effect with paired tests.
+
+## Reward functions
+
+`env/rewards.py`. Agents (`--agent_reward`), each minus the same drawdown-zone penalty and
+under the same position caps, so only the notion of risk changes:
+
+| `--agent_reward` | Reward | Risk notion |
+|---|---|---|
+| `utility` (default) | 100·(r − ½λr²) | variance (Ritter 2017) |
+| `downside` | 100·(r − ½·2λ·min(r,0)²) | losses only (semi-variance, Sortino) |
+| `dsr` | differential Sharpe ratio | risk-adjusted, scale-free (Moody & Saffell 1998); the ladder comes from caps and drawdown zones |
+
+Meta-agent (`--meta_reward`), each with the same drawdown penalty, diversity bonus and
+turnover penalty:
+
+| `--meta_reward` | Reward | Question it asks |
+|---|---|---|
+| `dsr` (default) | differential Sharpe ratio of the portfolio | best risk-adjusted portfolio |
+| `utility` (old name `composite`) | 100·(r − ½λ_meta r²) of the portfolio | best mean-variance portfolio |
+| `dir` | differential information ratio vs the fixed split | beat not allocating at all |
+
+The fixed split behind `dir` puts equal weight on every agent and on cash, with the same
+proposals, vol overlay, cap and costs. Agent configs record `reward_type`; runs from before
+have none and count as `utility`.
 
 ## RL algorithms
 

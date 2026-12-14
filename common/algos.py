@@ -122,6 +122,15 @@ def algo_of(model_dir):
     return DEFAULT
 
 
+def reward_of(model_dir):
+    """Reward an agent was trained with (config.json; utility if absent)."""
+    path = os.path.join(model_dir, "config.json")
+    if os.path.isfile(path):
+        with open(path) as f:
+            return json.load(f).get("reward_type", "utility")
+    return "utility"
+
+
 def load_model(path):
     """Load <dir>/<name>(.zip) with the class its config.json names."""
     path = path[:-4] if path.endswith(".zip") else path

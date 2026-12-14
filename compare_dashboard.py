@@ -18,6 +18,12 @@ Comparison sections:
                    them too, so equal weight differs between variants)
   5. Training      Sharpe on training, validation and test data; training time
   6. Settings      every setting of every variant; rows that differ are flagged
+  With two varied settings (experiment.py --vary twice) a Grid section comes
+  second: heatmaps over the two settings and their main effects, with paired tests.
+
+The fixed split is every variant's own null: equal weight on each agent and on
+cash, with that variant's agents, vol overlay and costs, rebuilt exactly from the
+saved positions.  "Meta − fixed split" is what the meta-agent's allocating adds.
 
 Fair comparison: the statistics use only the (test year, seed) cells that every
 variant has finished.  A variant's own view below uses all of its cells.
@@ -52,7 +58,24 @@ BENCH = ["vol_target_bh", "buy_and_hold"]
 IDLE_POSITION = 0.02     # mean |position| below this: the meta-agent barely trades
 FACTOR_TEXT = {"algo": "RL algorithm (agents and meta-agent)",
                "agent_algo": "RL algorithm of the agents",
-               "meta_algo": "RL algorithm of the meta-agent"}
+               "meta_algo": "RL algorithm of the meta-agent",
+               "agent_reward": "reward of the agents",
+               "meta_reward": "reward of the meta-agent"}
+REWARD_FACTORS = ("agent_reward", "meta_reward")
+REWARD_LABEL = {"utility": "Utility", "downside": "Downside", "dsr": "DSR",
+                "dir": "DIR", "composite": "Utility"}
+GRID_DASH = ["solid", "dash", "dot"]
+GRID_SYMBOL = ["circle", "square", "diamond"]
+GRID_PATTERN = ["", "/", "x"]
+
+
+def display(factor, value):
+    """How a factor's value is written on the page."""
+    if factor in ALGO_FACTORS:
+        return ALGO_LABEL.get(value, value)
+    if factor in REWARD_FACTORS:
+        return REWARD_LABEL.get(value, value)
+    return str(value)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -80,9 +103,12 @@ def load_variants(specs):
     variants = []
     for i, s in enumerate(specs):
         cells = found[s["label"]]
-        v = dict(s, color=VARIANT_COLORS[i % len(VARIANT_COLORS)],
-                 dash=VARIANT_DASH[i % len(VARIANT_DASH)], n_cells=len(cells),
-                 missing=[k for k in every if k not in cells], run=None, full=None)
+        v = dict(s, n_cells=len(cells), missing=[k for k in every if k not in cells],
+                 run=None, full=None, cell_dirs={k: cells[k] for k in common if k in cells})
+        v.setdefault("color", VARIANT_COLORS[i % len(VARIANT_COLORS)])
+        v.setdefault("dash", VARIANT_DASH[i % len(VARIANT_DASH)])
+        v.setdefault("symbol", "circle")
+        v.setdefault("pattern", "")
         if cells:
             loaded = {k: D.load_cell(path) for k, path in cells.items()}
             ref = common[0] if common else min(cells)
@@ -129,6 +155,37 @@ def cell_log_minutes(outroot):
 #  Statistics
 # ═══════════════════════════════════════════════════════════════════════════
 
+def fixed_split_cell(cell_dir):
+    """
+    Daily net returns of the fixed split in one cell: equal weight on every arm
+    (agents and cash), the same agent positions, overlay lever, cap and cost as
+    the meta-agent.  Rebuilt from phase2_actions/weights: the meta-agent's own
+    returns rebuild the same way to ~1e-9.
+    """
+    r = pd.read_csv(os.path.join(cell_dir, "phase2_returns.csv"), parse_dates=["date"])
+    a = pd.read_csv(os.path.join(cell_dir, "phase2_actions.csv"))
+    w = pd.read_csv(os.path.join(cell_dir, "phase2_weights.csv"))
+    a = a[a.allocator == "meta_rl"].reset_index(drop=True)
+    w = w[w.allocator == "meta_rl"].reset_index(drop=True)
+    cfg = D._read_json(os.path.join(cell_dir, "models", "phase2", "config.json"))
+    n_arms = len(D.AGENTS) + (1 if cfg.get("use_cash", True) else 0)
+    cap = cfg.get("vol_target_cap", 1.5) if cfg.get("vol_target", 0) else 1.0
+    props = a[[f"{g}_action" for g in D.AGENTS]].to_numpy().sum(axis=1)
+    lever = w["lever"].to_numpy() if "lever" in w else np.ones(len(a))
+    pos = np.clip(props / n_arms * lever, -cap, cap)
+    prev = np.concatenate([[0.0], pos[:-1]])
+    ret = pos * r["buy_and_hold"].to_numpy() - cfg.get("cost_pct", 0.0) * np.abs(pos - prev)
+    return pd.Series(ret, index=r["date"])
+
+
+def fixed_split(v):
+    """Seed-averaged fixed-split returns of a variant on its common cells."""
+    if not v.get("cell_dirs"):
+        return None
+    return pd.concat([fixed_split_cell(d) for d in v["cell_dirs"].values()]) \
+        .groupby(level=0).mean()
+
+
 def frame(variants, strategy="meta_rl"):
     """Date × variant name returns of one strategy, on the common dates."""
     cols = {v["name"]: v["run"]["returns"][strategy] for v in variants
@@ -136,8 +193,15 @@ def frame(variants, strategy="meta_rl"):
     return pd.concat(cols, axis=1, join="inner") if cols else pd.DataFrame()
 
 
-def two_sided(p):
-    return float(min(1.0, 2 * min(p, 1 - p)))
+def paired_two_sided(a, b):
+    """
+    Sharpe(a) − Sharpe(b) with a two-sided paired bootstrap p-value.  Both tails
+    count ties, so identical series give p = 1 (one-sided p of a tie is 1 on one
+    side and 1 on the other, not 0).
+    """
+    d, p_le = bootstrap_sharpe_diff_pvalue(a, b, ANN)     # P(diff ≤ 0)
+    _, p_ge = bootstrap_sharpe_diff_pvalue(b, a, ANN)     # P(diff ≥ 0), same resamples
+    return d, float(min(1.0, 2 * min(p_le, p_ge)))
 
 
 def stats_table(variants, baseline):
@@ -170,8 +234,13 @@ def stats_table(variants, baseline):
                 row[bench] = bootstrap_sharpe_diff_pvalue(
                     r, run["returns"][bench].values, ANN)
         if v is not base:
-            d, p = bootstrap_sharpe_diff_pvalue(r, meta[base["name"]].values, ANN)
-            row["vs_base"] = (d, two_sided(p))
+            row["vs_base"] = paired_two_sided(r, meta[base["name"]].values)
+        fx = fixed_split(v)
+        v["fixed"] = fx
+        if fx is not None:
+            fx = fx.reindex(meta.index)
+            row["fixed_sharpe"] = ann_sharpe(fx.values, ANN)
+            row["fixed"] = paired_two_sided(r, fx.values)
         agents = [a for a in run["agents"]]
         row["agents"] = float(np.mean([m.loc[a, "Sharpe"] for a in agents])) \
             if agents else np.nan
@@ -193,9 +262,8 @@ def pairwise(variants):
     for i in range(n):
         for j in range(n):
             if i != j:
-                d, p = bootstrap_sharpe_diff_pvalue(meta.iloc[:, i].values,
-                                                    meta.iloc[:, j].values, ANN)
-                diff[i, j], pval[i, j] = d, two_sided(p)
+                diff[i, j], pval[i, j] = paired_two_sided(meta.iloc[:, i].values,
+                                                          meta.iloc[:, j].values)
     return names, diff, pval
 
 
@@ -281,7 +349,8 @@ def fig_sharpe_ci(rows, bench):
         v = r["variant"]
         fig.add_trace(go.Scatter(
             x=[r["sharpe"]], y=[v["name"]], mode="markers", showlegend=False,
-            marker=dict(size=12, color=v["color"], line=dict(color=D.SURFACE, width=2)),
+            marker=dict(size=12, color=v["color"], symbol=v["symbol"],
+                        line=dict(color=D.SURFACE, width=2)),
             error_x=dict(type="data", symmetric=False, width=0, thickness=1.8,
                          array=[r["hi"] - r["sharpe"]], arrayminus=[r["sharpe"] - r["lo"]],
                          color=v["color"]),
@@ -308,7 +377,8 @@ def fig_seeds(variants):
         fig.add_trace(go.Scatter(
             x=D._vals([seeds[k] for k in ks], 3), y=[v["name"]] * len(ks),
             mode="markers", showlegend=False, customdata=ks,
-            marker=dict(size=11, color=v["color"], line=dict(color=D.SURFACE, width=2)),
+            marker=dict(size=11, color=v["color"], symbol=v["symbol"],
+                        line=dict(color=D.SURFACE, width=2)),
             hovertemplate=(f"<b>%{{x:.2f}}</b> {v['name']}, seed %{{customdata}}"
                            "<extra></extra>")))
     fig.add_vline(x=0, line=dict(color=D.MUTED, width=1))
@@ -379,7 +449,9 @@ def fig_bars(variants, values, fmt, xtitle):
     vals = [values[i] for i in order]
     fig = go.Figure(go.Bar(
         orientation="h", y=[v["name"] for v in vs], x=D._vals(vals, 3),
-        marker=dict(color=[v["color"] for v in vs], cornerradius=4),
+        marker=dict(color=[v["color"] for v in vs], cornerradius=4,
+                    pattern=dict(shape=[v["pattern"] for v in vs], fgcolor=D.SURFACE,
+                                 size=6, solidity=0.3)),
         text=[fmt.format(x) for x in vals], textposition="outside", cliponaxis=False,
         textfont=dict(size=11, color=D.INK),
         hovertemplate="<b>%{x:.2f}</b> %{y}<extra></extra>"))
@@ -562,9 +634,15 @@ def section_overview(exp, variants, common, every, rows, base, log_minutes):
         D.tile("Vol-target B&H", f"{bench.loc['vol_target_bh', 'Sharpe']:.2f}"
                if "vol_target_bh" in bench.index else "–", "same for every variant"),
     ])
-    factor = exp.get("factor", "run")
-    intro = (f'<p class="muted">Factor: <strong>{D._esc(FACTOR_TEXT.get(factor, factor))}'
-             f"</strong>. Statistics use the {len(common)} cells every variant has "
+    names = [f["name"] for f in exp.get("factors", [])] or [exp.get("factor", "run")]
+    what = " × ".join(FACTOR_TEXT.get(n, n) for n in names)
+    naming = (f" Variant names read {' / '.join(FACTOR_TEXT.get(n, n) for n in names)}."
+              if len(names) > 1 else "")
+    shared = (" Variants that differ only in meta-agent settings share the same agents "
+              "in every cell, so their comparison is paired." if exp.get("shared_agents")
+              else "")
+    intro = (f'<p class="muted">Varied: <strong>{D._esc(what)}</strong>.{naming}{shared} '
+             f"Statistics use the {len(common)} cells every variant has "
              f"finished ({D._esc(_cells_text(common))}); daily returns are averaged "
              f"over seeds and chained across test years.</p>")
     flags = ""
@@ -574,10 +652,15 @@ def section_overview(exp, variants, common, every, rows, base, log_minutes):
                       f"{len(every)} cells found across variants; the comparison leaves "
                       f"the missing ones out for every variant.</p>")
     idle = [r for r in rows if np.isfinite(r["pos"]) and r["pos"] < IDLE_POSITION]
-    for r in idle:
-        flags += (f'<p class="flag">{D._esc(r["variant"]["name"])} hardly trades (mean '
-                  f"|position| {r['pos']:.3f}, annual vol {r['vol']:.2f}%): its Sharpe "
-                  f"comes from tiny positions and says little about the algorithm.</p>")
+    if len(idle) > 3:
+        flags += (f'<p class="flag">{len(idle)} variants hardly trade (mean |position| '
+                  f"below {IDLE_POSITION}): {D._esc(', '.join(r['variant']['name'] for r in idle))}"
+                  ". Their Sharpe comes from tiny positions and says little.</p>")
+    else:
+        for r in idle:
+            flags += (f'<p class="flag">{D._esc(r["variant"]["name"])} hardly trades (mean '
+                      f"|position| {r['pos']:.3f}, annual vol {r['vol']:.2f}%): its Sharpe "
+                      f"comes from tiny positions and says little.</p>")
     take = f'<p class="takeaway"><strong>{D._esc(finding(rows, base))}</strong></p>'
 
     def test(t):
@@ -595,7 +678,8 @@ def section_overview(exp, variants, common, every, rows, base, log_minutes):
                      spread, f"{r['ret']:+.2f}%",
                      f"{r['vol']:.2f}%", f"{r['mdd']:.2f}%", num(r["pos"], "{:.2f}"),
                      num(r["turnover"], "{:.1f}"), num(r["dsr"], "{:.2f}")])
-        tests.append([name, test(r.get("vs_base")), test(r.get("equal_weight")),
+        tests.append([name, num(r.get("fixed_sharpe"), "{:.2f}"), test(r.get("fixed")),
+                      test(r.get("vs_base")), test(r.get("equal_weight")),
                       test(r.get("vol_target_bh")),
                       f"{r['beats_ew'][0]} of {r['beats_ew'][1]}",
                       num(r["agents"], "{:.2f}"),
@@ -618,12 +702,15 @@ def section_overview(exp, variants, common, every, rows, base, log_minutes):
                 "(the same for every variant). The Deflated Sharpe counts every "
                 "variant × seed as a trial.")
     table += D._table(
-        ["Variant", f"vs {base['name']}", "vs Equal weight", "vs Vol-target B&H",
-         "Beats equal weight", "Agents' mean Sharpe", "Minutes per cell"], tests,
+        ["Variant", "Fixed split Sharpe", "vs fixed split", f"vs {base['name']}",
+         "vs Equal weight", "vs Vol-target B&H", "Beats equal weight",
+         "Agents' mean Sharpe", "Minutes per cell"], tests,
         caption="Sharpe differences with paired bootstrap p-values: two-sided against "
-                "the baseline, one-sided (H0: not higher) against equal weight and "
-                "vol-target B&H. Equal weight blends the same variant's agents; "
-                "'beats' counts cells (test year × seed).")
+                "the fixed split and the baseline, one-sided (H0: not higher) against "
+                "equal weight and vol-target B&H. The fixed split puts equal weight on "
+                "each agent and on cash with the same overlay: 'vs fixed split' is what "
+                "the meta-agent's allocating adds. Equal weight (no cash, no overlay) "
+                "blends the same variant's agents; 'beats' counts cells.")
     return {"id": "overview", "title": "Overview", "intro": "",
             "blocks": [D.block_html(f'<div class="tiles">{tiles}</div>{take}'),
                        D.block_html(intro + flags + table)]}
@@ -744,6 +831,118 @@ def section_training(variants):
             "intro": "Overfitting and cost of each variant.", "blocks": blocks}
 
 
+def _grid_heatmap(z, text, xs, ys, xtitle, ytitle, lim=None, sequential=False):
+    z = np.asarray(z, dtype=float)
+    if sequential:
+        zmin, zmax, scale, mid = 0.0, max(1e-6, float(np.nanmax(z))), SEQUENTIAL, None
+    else:
+        lim = lim or _limit(z, floor=0.3)
+        zmin, zmax, scale, mid = -lim, lim, D.DIVERGING, 0
+    fig = go.Figure(go.Heatmap(
+        z=[D._vals(row, 3) for row in z], x=xs, y=ys, zmin=zmin, zmax=zmax, zmid=mid,
+        colorscale=scale, xgap=2, ygap=2, text=text, texttemplate="%{text}",
+        textfont=dict(size=12), hoverongaps=False,
+        hovertemplate=f"{ytitle} %{{y}}, {xtitle} %{{x}}<br><b>%{{text}}</b><extra></extra>",
+        colorbar=dict(thickness=10, outlinewidth=0, len=0.9,
+                      tickfont=dict(size=10, color=D.MUTED))))
+    D._style(fig, height=90 + 62 * len(ys), legend=False, hover="closest", date_x=False,
+             top=10)
+    fig.update_xaxes(type="category", side="bottom", linecolor="rgba(0,0,0,0)",
+                     title=dict(text=xtitle, font=dict(size=11, color=D.INK2)))
+    fig.update_yaxes(type="category", autorange="reversed", gridcolor="rgba(0,0,0,0)",
+                     linecolor="rgba(0,0,0,0)", tickfont=dict(size=12, color=D.INK2),
+                     title=dict(text=ytitle, font=dict(size=11, color=D.INK2)))
+    fig.update_layout(margin=dict(l=110, b=56))
+    return fig
+
+
+def section_grid(exp, variants, rows):
+    """Two varied settings: heatmaps over the grid and each setting's main effect."""
+    f1, f2 = exp["factors"]
+    n1, n2 = f1["name"], f2["name"]
+    live = [v for v in variants if v["run"] is not None and v.get("levels")]
+    row_of = {id(r["variant"]): r for r in rows}
+    cell = {(str(v["levels"][n1]), str(v["levels"][n2])): v for v in live}
+    a_vals, b_vals = [str(x) for x in f1["values"]], [str(x) for x in f2["values"]]
+    ys, xs = [display(n1, a) for a in a_vals], [display(n2, b) for b in b_vals]
+    t1, t2 = FACTOR_TEXT.get(n1, n1).capitalize(), FACTOR_TEXT.get(n2, n2).capitalize()
+
+    def grid(fn):
+        return [[fn(row_of[id(cell[(a, b)])]) if (a, b) in cell else np.nan
+                 for b in b_vals] for a in a_vals]
+    sharpe = grid(lambda r: r["sharpe"])
+    skill = grid(lambda r: r["fixed"][0] if "fixed" in r else np.nan)
+    skill_p = grid(lambda r: r["fixed"][1] if "fixed" in r else np.nan)
+    fixed = grid(lambda r: r.get("fixed_sharpe", np.nan))
+    mdd = grid(lambda r: r["mdd"])
+    turn = grid(lambda r: r["turnover"])
+    txt = lambda z, f: [[("–" if not np.isfinite(x) else f.format(x)) for x in row] for row in z]
+    skill_txt = [[("–" if not np.isfinite(d) else f"{d:+.2f}<br>p {p:.2f}")
+                  for d, p in zip(dr, pr)] for dr, pr in zip(skill, skill_p)]
+
+    meta = frame(live)
+
+    def effect_table(outer_vals, outer_name, inner_vals, inner_name, key):
+        """Each level of `outer` vs its first level, paired within every inner level."""
+        base_level = outer_vals[0]
+        rows_out = []
+        for lvl in outer_vals:
+            sharpes = [row_of[id(cell[key(lvl, i)])]["sharpe"] for i in inner_vals
+                       if key(lvl, i) in cell]
+            row = [display(outer_name, lvl), f"{np.mean(sharpes):.2f}" if sharpes else "–"]
+            diffs = []
+            for i in inner_vals:
+                a, b = cell.get(key(lvl, i)), cell.get(key(base_level, i))
+                if lvl == base_level:
+                    row.append("baseline")
+                elif a is None or b is None:
+                    row.append("–")
+                else:
+                    d, pv = paired_two_sided(meta[a["name"]].values,
+                                             meta[b["name"]].values)
+                    diffs.append(d)
+                    row.append(f"{d:+.2f} (p {_p(pv)})")
+            row.append("–" if not diffs else f"{np.mean(diffs):+.2f}")
+            rows_out.append(row)
+        heads = ([FACTOR_TEXT.get(outer_name, outer_name).capitalize(), "Mean Sharpe"]
+                 + [f"vs {display(outer_name, base_level)} at {display(inner_name, i)}"
+                    for i in inner_vals] + ["Mean difference"])
+        return heads, rows_out
+
+    h2, r2 = effect_table(b_vals, n2, a_vals, n1, lambda b, a: (a, b))
+    h1, r1 = effect_table(a_vals, n1, b_vals, n2, lambda a, b: (a, b))
+    tables = (D._table(h2, r2, caption=f"Main effect of the {FACTOR_TEXT.get(n2, n2)}: "
+                       "each level against the first, within every row of the grid "
+                       "(paired bootstrap, two-sided). With shared agents these pairs "
+                       "differ only in the meta-agent.")
+              + D._table(h1, r1, caption=f"Main effect of the {FACTOR_TEXT.get(n1, n1)}: "
+                         "each level against the first, within every column."))
+    return {"id": "grid", "title": "Grid",
+            "intro": f"{t1} (rows) × {t2} (columns), on the common cells.",
+            "blocks": [
+                D.chart("Meta-RL Sharpe", "Seed-averaged, pooled over test years.",
+                        _grid_heatmap(sharpe, txt(sharpe, "{:.2f}"), xs, ys, t2, t1,
+                                      lim=_limit(sharpe))),
+                D.chart("What allocating adds: Meta-RL minus fixed split",
+                        "Two-sided paired bootstrap p-values. Positive means the "
+                        "meta-agent beats an equal split of the same agents and cash.",
+                        _grid_heatmap(skill, skill_txt, xs, ys, t2, t1)),
+                D.chart("Fixed split Sharpe",
+                        "Equal weight on each agent and cash: how good the agents "
+                        "are before any allocation. Rows with shared agents should "
+                        "repeat across columns.",
+                        _grid_heatmap(fixed, txt(fixed, "{:.2f}"), xs, ys, t2, t1,
+                                      lim=_limit(fixed))),
+                D.chart("Max drawdown", "Percent, seed-averaged portfolio.",
+                        _grid_heatmap(mdd, txt(mdd, "{:.1f}%"), xs, ys, t2, t1,
+                                      sequential=True)),
+                D.chart("Turnover", "Yearly sum of |position change|.",
+                        _grid_heatmap(turn, txt(turn, "{:.1f}"), xs, ys, t2, t1,
+                                      sequential=True)),
+                D.block_html(tables),
+            ]}
+
+
 def _fmt(v):
     if isinstance(v, float):
         return f"{v:g}"
@@ -792,6 +991,8 @@ def build(exp, specs, window, details=True, outroot=None):
     rows, base = stats_table(variants, exp.get("baseline"))
     sections = [section_overview(exp, variants, common, every, rows, base,
                                  cell_log_minutes(outroot)),
+                section_grid(exp, variants, rows)
+                if len(exp.get("factors") or []) == 2 else None,
                 section_meta(variants, rows, window),
                 section_behaviour(variants),
                 section_agents(variants),
@@ -820,6 +1021,26 @@ def write(payload, out, title):
         D.PAGE = original
 
 
+def experiment_specs(exp):
+    """Names, colours and line styles of an experiment's variants."""
+    factors = exp.get("factors") or [{"name": exp["factor"],
+                                      "values": [v.get("value", v["label"])
+                                                 for v in exp["variants"]]}]
+    specs = []
+    for v in exp["variants"]:
+        levels = v.get("levels") or {factors[0]["name"]: v.get("value", v["label"])}
+        spec = {"label": v["label"], "root": v["root"], "levels": levels,
+                "name": " / ".join(display(f["name"], levels[f["name"]]) for f in factors)}
+        if len(factors) == 2:
+            i = [str(x) for x in factors[0]["values"]].index(str(levels[factors[0]["name"]]))
+            j = [str(x) for x in factors[1]["values"]].index(str(levels[factors[1]["name"]]))
+            spec.update(color=VARIANT_COLORS[i % len(VARIANT_COLORS)],
+                        dash=GRID_DASH[j % 3], symbol=GRID_SYMBOL[j % 3],
+                        pattern=GRID_PATTERN[j % 3])
+        specs.append(spec)
+    return specs
+
+
 def main():
     p = argparse.ArgumentParser(description="Compare walk-forward variants in one HTML")
     src = p.add_mutually_exclusive_group(required=True)
@@ -835,10 +1056,7 @@ def main():
 
     if args.experiment:
         exp = load_experiment(args.experiment)
-        algo = exp["factor"] in ALGO_FACTORS
-        specs = [{"label": v["label"], "root": v["root"],
-                  "name": ALGO_LABEL.get(v["label"], v["label"]) if algo else v["label"]}
-                 for v in exp["variants"]]
+        specs = experiment_specs(exp)
         if args.baseline:
             exp["baseline"] = args.baseline
         out = args.out or os.path.join(args.experiment, "comparison.html")
@@ -860,7 +1078,7 @@ def main():
         v = r["variant"]
         spread = (f"seeds {r['seed_mean']:+.2f} ± {r['seed_sd']:.2f}"
                   if np.isfinite(r["seed_sd"]) else "one seed")
-        print(f"  {v['name']:<10} Meta-RL Sharpe {r['sharpe']:+.2f} "
+        print(f"  {v['name']:<18} Meta-RL Sharpe {r['sharpe']:+.2f} "
               f"[{r['lo']:+.2f}, {r['hi']:+.2f}]   {spread}   cells {v['n_cells']}")
     print(f"Saved → {out} ({os.path.getsize(out) / 1e6:.1f} MB). Open it in a browser.")
 

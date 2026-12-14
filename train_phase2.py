@@ -40,6 +40,7 @@ from common.data import load_prices, vix_settings
 from common.callbacks import SharpeEvalCallback
 from common.training import (add_training_args, arch_label, training_settings,
                              training_steps)
+from env.rewards import META_REWARDS
 from common.algos import LABEL as ALGO_LABEL, add_algo_arg, algo_settings, make_model
 import config
 
@@ -90,13 +91,13 @@ def main():
                    help="Annualized vol target for the overlay (0 = off, R2).")
     p.add_argument("--vol_target_cap", type=float,
                    default=config.VOL_TARGET_CAP)
-    p.add_argument("--meta_reward", choices=["dsr", "composite"],
+    p.add_argument("--meta_reward", choices=META_REWARDS,
                    default=config.META_REWARD,
-                   help="R3 DSR reward (default) or the mean-variance "
-                        "composite (ablation).")
+                   help="dsr (default), utility (= composite) or dir (beat the "
+                        "fixed split); env/rewards.py")
     p.add_argument("--dsr_eta", type=float, default=config.DSR_ETA)
     p.add_argument("--lam_var_meta", type=float, default=12.0,
-                   help="Variance aversion of the composite reward.")
+                   help="Variance aversion of the utility reward.")
     p.add_argument("--alpha",       type=float, default=0.05)
     p.add_argument("--beta",        type=float, default=0.05)
     p.add_argument("--dd_free",     type=float, default=0.03)

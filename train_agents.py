@@ -16,6 +16,7 @@ from common.data import load_prices, vix_settings
 from common.training import (add_training_args, arch_label, training_settings,
                              training_steps)
 from common.algos import LABEL as ALGO_LABEL, add_algo_arg, algo_settings, make_model
+from env.rewards import AGENT_REWARD_TEXT, AGENT_REWARDS
 from common.callbacks import SharpeEvalCallback
 from config import AGENT_PRESETS
 import config
@@ -33,7 +34,7 @@ def _train_worker(args):
     """Top-level function (required for multiprocessing pickle)."""
     (agent_name, train_prices, eval_prices,
      outdir, seed, timesteps, net_arch, bars_per_year, cost_pct,
-     cnn_model_path, episode_bars, weight_decay, budget, algo) = args
+     cnn_model_path, episode_bars, weight_decay, budget, algo, reward) = args
 
     warnings.filterwarnings("ignore")
 
@@ -41,7 +42,8 @@ def _train_worker(args):
         return Monitor(TradingEnv(
             train_prices, preset=agent_name, bars_per_year=bars_per_year,
             cost_pct=cost_pct, cnn_model_path=cnn_model_path,
-            train_episode_bars=episode_bars))          # F11 random-start eps
+            train_episode_bars=episode_bars,           # F11 random-start eps
+            reward_type=reward))
 
     train_env = DummyVecEnv([make_train])
     # F10: model selection on validation Sharpe (full path, eval mode)
@@ -78,7 +80,7 @@ def _train_worker(args):
                                 len(train_prices), budget),
             "cost_pct": cost_pct, "bars_per_year": bars_per_year,
             "episode_bars": episode_bars, **vix_settings(),
-            "reward": "quadratic_utility+dd_zones",
+            "reward": AGENT_REWARD_TEXT[reward], "reward_type": reward,
             "best_val_sharpe": eval_cb.best_sharpe,
             "train_seconds": round(train_seconds, 1),
         }, f, indent=2)
@@ -99,6 +101,9 @@ def main():
     parser.add_argument("--seed",    default=config.SEED, type=int)
     add_training_args(parser, config.AGENT_NET_ARCH, config.AGENT_PASSES)
     add_algo_arg(parser, config.AGENT_ALGO, help_who="the agents")
+    parser.add_argument("--agent_reward", default=config.AGENT_REWARD,
+                        choices=AGENT_REWARDS,
+                        help="Agents' reward: utility, downside or dsr (env/rewards.py)")
     parser.add_argument("--workers", default=3, type=int)
     parser.add_argument("--agents", default=None, nargs="+",
                         choices=list(AGENT_PRESETS.keys()))
@@ -136,6 +141,7 @@ def main():
     print(f"\n=== Phase 0: Risk-ladder agents (R4) ===")
     print(f"  Ticker   : {args.ticker}   {args.start} → {args.end}")
     print(f"  Train: {len(train_prices)} bars | Val: {len(eval_prices)} bars")
+    print(f"  Reward   : {args.agent_reward}")
     print(f"  Algorithm: {ALGO_LABEL[args.algo]}   Network: {arch_label(net_arch)}   "
           f"weight decay {args.weight_decay:g}   steps {timesteps:,} ({budget})")
     print(f"  Cost/side: {args.cost_pct*100:.4f}%   "
@@ -150,7 +156,7 @@ def main():
         (name, train_prices, eval_prices,
          args.outdir, args.seed + i, timesteps, net_arch, bars_per_year,
          args.cost_pct, cnn_model_path, args.episode_bars, args.weight_decay, budget,
-         args.algo)
+         args.algo, args.agent_reward)
         for i, name in enumerate(selected)
     ]
 

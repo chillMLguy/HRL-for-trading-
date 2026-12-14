@@ -1,13 +1,25 @@
 """
-Run a controlled comparison: one walk-forward setting varied, everything else fixed.
+Run a controlled comparison: one or more walk-forward settings varied, the rest fixed.
 
     python experiment.py --outroot runs/exp_algos --vary algo sac td3 ddpg ppo a2c \\
         --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit
 
---vary NAME V1 V2 ...   the walk_forward.py flag to vary (without the dashes) and
+    python experiment.py --outroot runs/exp_rewards \\
+        --vary agent_reward utility downside dsr --vary meta_reward dsr utility dir \\
+        --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit
+
+--vary NAME V1 V2 ...   a walk_forward.py flag to vary (without the dashes) and
                         its values.  On/off flags take the values on and off, e.g.
-                        --vary no_hmm off on.
+                        --vary no_hmm off on.  Give --vary twice for a full grid
+                        (every combination); variant names join the values with _,
+                        e.g. downside_dir.
 Every other argument goes to walk_forward.py unchanged, for every variant.
+
+Shared agents: variants that differ only in meta-agent settings (meta_reward,
+meta_algo, vol_target, ...) train their agents, HMM and cross-fit data once per
+cell; the others copy them (walk_forward.py --agents_from).  It is faster and the
+comparison is paired: their meta-agents see identical agents.  --no_share turns
+it off.
 
 Each variant gets its own walk-forward folder <outroot>/<label>/fold<Y>/seed<S>/.
 By default the cells are interleaved (fold 2020 seed 0 for every variant, then
@@ -17,7 +29,7 @@ cells are done the script pools each variant (aggregate_results.py) and writes t
 comparison dashboard (compare_dashboard.py).
 
 Options:
-  --labels L1 L2 ...     names for the variants (default: the values)
+  --labels L1 L2 ...     names for the variants (one --vary only; default: values)
   --baseline LABEL       the variant the others are tested against (default: first)
   --reuse LABEL=PATH     take this variant's cells from an existing walk-forward
                          folder (e.g. sac=runs/wf_2020_2025); its finished cells must
@@ -27,6 +39,7 @@ Options:
   --report_only          skip training: aggregate and rebuild the dashboard
   --keep_going           note a failed cell and continue with the next one
   --force                run even if a reused folder's settings differ
+  --no_share             train agents separately for every variant
 """
 import argparse
 import csv
@@ -38,10 +51,12 @@ import subprocess
 import sys
 import time
 
+import itertools
+
 import walk_forward
-from common.experiment import (EXPERIMENT_FILE, LOG_FILE, cell_done, cell_settings,
-                               finished_cells, intended_settings, settings_mismatch,
-                               variant_flags, variant_label)
+from common.experiment import (EXPERIMENT_FILE, LOG_FILE, META_ONLY_FLAGS, cell_done,
+                               cell_settings, finished_cells, intended_settings,
+                               settings_mismatch, variant_flags, variant_label)
 
 
 def parse():
@@ -49,8 +64,9 @@ def parse():
         description="Compare variants of one walk-forward setting",
         epilog="All other arguments are passed to walk_forward.py.")
     p.add_argument("--outroot", required=True)
-    p.add_argument("--vary", nargs="+", required=True, metavar=("NAME", "VALUE"),
-                   help="walk_forward.py flag name and its values")
+    p.add_argument("--vary", nargs="+", required=True, action="append",
+                   metavar=("NAME", "VALUE"),
+                   help="walk_forward.py flag name and its values; twice for a grid")
     p.add_argument("--labels", nargs="+", default=None)
     p.add_argument("--baseline", default=None)
     p.add_argument("--reuse", action="append", default=[], metavar="LABEL=PATH")
@@ -59,29 +75,41 @@ def parse():
     p.add_argument("--report_only", action="store_true")
     p.add_argument("--keep_going", action="store_true")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--no_share", action="store_true",
+                   help="Do not share agents between variants that differ only "
+                        "in meta-agent settings")
     p.add_argument("--dashboard", default=None,
                    help="Comparison HTML (default <outroot>/comparison.html)")
     args, rest = p.parse_known_args()
-    if len(args.vary) < 2:
-        p.error("--vary needs a flag name and at least one value")
+    for v in args.vary:
+        if len(v) < 2:
+            p.error("--vary needs a flag name and at least one value")
+    if len(args.vary) > 1 and args.labels:
+        p.error("--labels works with one --vary only")
     return args, rest
 
 
 def plan(args, rest):
-    factor, values = args.vary[0].lstrip("-"), args.vary[1:]
     wf_parser = walk_forward.build_parser()
     actions = {a.dest: a for a in wf_parser._actions}
-    if factor not in actions or factor in ("outroot", "help"):
-        raise SystemExit(f"walk_forward.py has no --{factor} to vary.")
-    if any(tok == f"--{factor}" or tok.startswith(f"--{factor}=") for tok in rest):
-        raise SystemExit(f"--{factor} is the varied setting: remove it from the "
-                         "other arguments.")
     if "--outroot" in rest:
         raise SystemExit("Use the experiment's --outroot only.")
-    store_true = actions[factor].nargs == 0
-    labels = args.labels or [variant_label(factor, v) for v in values]
-    if len(labels) != len(values) or len(set(labels)) != len(labels):
-        raise SystemExit("--labels needs one distinct label per value.")
+    factors = []
+    for vary in args.vary:
+        name, values = vary[0].lstrip("-"), vary[1:]
+        if name not in actions or name in ("outroot", "help", "agents_from"):
+            raise SystemExit(f"walk_forward.py has no --{name} to vary.")
+        if any(tok == f"--{name}" or tok.startswith(f"--{name}=") for tok in rest):
+            raise SystemExit(f"--{name} is a varied setting: remove it from the "
+                             "other arguments.")
+        if name in [f["name"] for f in factors]:
+            raise SystemExit(f"--vary {name} is given twice.")
+        labels = (args.labels if args.labels and len(args.vary) == 1
+                  else [variant_label(name, v) for v in values])
+        if len(labels) != len(values) or len(set(labels)) != len(labels):
+            raise SystemExit("--labels needs one distinct label per value.")
+        factors.append({"name": name, "values": values, "labels": labels,
+                        "store_true": actions[name].nargs == 0})
 
     # Years and seeds: the experiment loops over them itself
     cells = argparse.ArgumentParser(add_help=False)
@@ -91,6 +119,15 @@ def plan(args, rest):
     defaults = wf_parser.parse_args(["--outroot", "x"] + shared)   # validates `shared`
     years = cell_args.years or defaults.years
     seeds = cell_args.seeds or defaults.seeds
+
+    combos = []
+    for picks in itertools.product(*[range(len(f["values"])) for f in factors]):
+        label = "_".join(f["labels"][i] for f, i in zip(factors, picks))
+        levels = {f["name"]: f["values"][i] for f, i in zip(factors, picks)}
+        flags = sum((variant_flags(f["name"], f["values"][i], f["store_true"])
+                     for f, i in zip(factors, picks)), [])
+        combos.append((label, levels, flags))
+    labels = [c[0] for c in combos]
 
     reuse = {}
     for item in args.reuse:
@@ -102,18 +139,37 @@ def plan(args, rest):
         reuse[lab] = os.path.normpath(path)
 
     variants = []
-    for lab, val in zip(labels, values):
-        flags = variant_flags(factor, val, store_true)
+    for label, levels, flags in combos:
         wf_args = wf_parser.parse_args(["--outroot", "x"] + shared + flags)
-        variants.append({"label": lab, "value": val, "flags": flags,
-                         "root": reuse.get(lab, os.path.join(args.outroot, lab)),
-                         "reused": lab in reuse,
+        variants.append({"label": label, "levels": levels,
+                         "value": " ".join(str(v) for v in levels.values()),
+                         "flags": flags,
+                         "root": reuse.get(label, os.path.join(args.outroot, label)),
+                         "reused": label in reuse, "agents_from": None,
                          "settings": intended_settings(wf_args)})
+
+    # Variants that differ only in meta-agent settings share one set of agents
+    if not args.no_share:
+        groups = {}
+        for v in variants:
+            key = tuple(sorted((k, str(x)) for k, x in v["levels"].items()
+                               if k not in META_ONLY_FLAGS))
+            groups.setdefault(key, []).append(v)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            owner = next((m for m in members if m["reused"]), members[0])
+            for m in members:
+                if m is not owner:
+                    m["agents_from"] = owner["label"]
     baseline = args.baseline or labels[0]
     if baseline not in labels:
         raise SystemExit(f"--baseline {baseline}: not one of {labels}")
     return {"name": os.path.basename(os.path.normpath(args.outroot)),
-            "factor": factor, "baseline": baseline, "variants": variants,
+            "factor": " x ".join(f["name"] for f in factors),
+            "factors": [{k: f[k] for k in ("name", "values", "labels")} for f in factors],
+            "baseline": baseline, "variants": variants,
+            "shared_agents": any(v["agents_from"] for v in variants),
             "years": years, "seeds": seeds, "walk_forward_args": shared}
 
 
@@ -194,22 +250,29 @@ def main():
     command = "python " + " ".join(shlex.quote(a) for a in sys.argv)
     py = sys.executable
 
-    steps = [(y, s, v) for y in exp["years"] for s in exp["seeds"]
-             for v in exp["variants"]]
+    # Variants that train agents run before the ones that copy them
+    order = sorted(exp["variants"], key=lambda v: v["agents_from"] is not None)
+    steps = [(y, s, v) for y in exp["years"] for s in exp["seeds"] for v in order]
     if args.order == "variants":
-        steps.sort(key=lambda t: [x["label"] for x in exp["variants"]].index(t[2]["label"]))
+        steps.sort(key=lambda t: order.index(t[2]))
+    roots = {v["label"]: v["root"] for v in exp["variants"]}
     todo = [t for t in steps if not cell_done(t[2]["root"], t[0], t[1])]
 
-    print(f"Experiment {exp['name']}: --{exp['factor']} over "
+    print(f"Experiment {exp['name']}: {exp['factor']} over "
           f"{', '.join(v['label'] for v in exp['variants'])} "
           f"(baseline {exp['baseline']})")
+    if exp["shared_agents"]:
+        owners = sorted({v["agents_from"] for v in exp["variants"] if v["agents_from"]})
+        print(f"  agents trained by {', '.join(owners)} and copied by the variants "
+              "that differ only in meta-agent settings")
     print(f"  test years {exp['years']}, seeds {exp['seeds']}: {len(steps)} cells, "
           f"{len(steps) - len(todo)} already finished")
     print(f"  shared walk_forward arguments: {' '.join(exp['walk_forward_args']) or '(defaults)'}")
 
     def wf_command(year, seed, v):
+        share = (["--agents_from", roots[v["agents_from"]]] if v["agents_from"] else [])
         return ([py, "walk_forward.py", "--outroot", v["root"], "--years", str(year),
-                 "--seeds", str(seed)] + exp["walk_forward_args"] + v["flags"])
+                 "--seeds", str(seed)] + exp["walk_forward_args"] + v["flags"] + share)
 
     if args.dry_run:
         for year, seed, v in todo:

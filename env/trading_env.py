@@ -44,6 +44,10 @@ Reward function (F5/R4 — Ritter-2017 per-step quadratic utility + drawdown zon
 
     r_t = REWARD_SCALE · (net_ret_t − ½·lam_var·net_ret_t²)  −  dd_penalty_t
 
+  This is reward_type="utility" (default).  "downside" penalises only losses
+  (λ × 2), "dsr" replaces the utility term by the differential Sharpe ratio;
+  the drawdown zones and caps are the same for all three (env/rewards.py).
+
   * net_ret_t = position_t · simple_ret_{t→t+1} − cost_t   (F1: the reward of
     step t is the PnL of the action taken at step t — no one-step credit lag)
   * lam_var sets risk aversion: optimal size ≈ μ/(lam_var·σ²), so the λ-spectrum
@@ -62,6 +66,7 @@ import gymnasium as gym
 from gymnasium import spaces
 
 import config
+from env.rewards import (AGENT_REWARDS, DOWNSIDE_LAMBDA_MULT, DifferentialSharpe)
 from config import AGENT_PRESETS, REWARD_SCALE  # re-exported for other modules
 
 N_OBS = 24  # total observation features
@@ -344,6 +349,7 @@ class TradingEnv(gym.Env):
     vix             : None (default: config.USE_VIX decides, VIX looked up by the
                       dates of `prices`), False (zero VIX features), or one VIX
                       close per price bar.  See resolve_vix.
+    reward_type     : utility (default), downside or dsr — env/rewards.py
     """
 
     metadata = {"render_modes": []}
@@ -366,8 +372,13 @@ class TradingEnv(gym.Env):
         train_episode_bars: int = 0,
         preset:          str   = None,
         vix=None,
+        reward_type:     str   = None,
     ):
         super().__init__()
+        self.reward_type = reward_type or config.AGENT_REWARD
+        if self.reward_type not in AGENT_REWARDS:
+            raise ValueError(f"reward_type must be one of {AGENT_REWARDS}")
+        self._dsr = DifferentialSharpe(eta=config.DSR_ETA)
 
         if preset is not None:
             p = AGENT_PRESETS[preset]
@@ -435,6 +446,7 @@ class TradingEnv(gym.Env):
         self.equity      = self.initial_capital
         self.peak_equity = self.initial_capital
         self.trade_start = t0
+        self._dsr.reset()
         return self._get_obs(), {}
 
     def step(self, action):
@@ -483,7 +495,15 @@ class TradingEnv(gym.Env):
     # ── Reward (R4: quadratic utility + drawdown zones) ────────────
 
     def _compute_reward(self, net_ret):
-        utility = np.float32(net_ret - 0.5 * self.lam_var * net_ret * net_ret)
+        if self.reward_type == "dsr":
+            utility = None
+            core = np.float32(self._dsr.step(net_ret))
+        elif self.reward_type == "downside":
+            loss = min(float(net_ret), 0.0)
+            utility = np.float32(net_ret - 0.5 * DOWNSIDE_LAMBDA_MULT
+                                 * self.lam_var * loss * loss)
+        else:
+            utility = np.float32(net_ret - 0.5 * self.lam_var * net_ret * net_ret)
 
         dd = self._current_drawdown()
         dd_terminated = False
@@ -495,7 +515,9 @@ class TradingEnv(gym.Env):
             dd_terminated = True
             dd_penalty = np.float32(1.0)
 
-        reward = float(self.reward_scale * utility - dd_penalty)
+        if utility is not None:
+            core = self.reward_scale * utility
+        reward = float(core - dd_penalty)
         return reward, dd_penalty, dd_terminated
 
     # ── Observation ────────────────────────────────────────────────

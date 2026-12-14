@@ -79,6 +79,9 @@ META_ALGO      = "sac"
 # (Ritter-2017 quadratic utility; optimal size ≈ μ/(lam_var·σ²) → real ladder)
 # max_pos is a hard exposure cap; dd_free/dd_max are per-agent drawdown zones.
 REWARD_SCALE = 100.0
+# Agent reward (env/rewards.py): utility (above, default), downside (only losses
+# penalised, λ × 2) or dsr (differential Sharpe); --agent_reward in the scripts.
+AGENT_REWARD = "utility"
 AGENT_PRESETS = {
     "aggressive":   dict(lam_var=2.0,  max_pos=1.0, dd_free=0.04, dd_max=0.20),
     "balanced":     dict(lam_var=12.0, max_pos=0.6, dd_free=0.03, dd_max=0.12),
@@ -87,7 +90,8 @@ AGENT_PRESETS = {
 
 # ── Meta layer (R1/R2/R3) ────────────────
 META_USE_CASH   = True     # R1: 4th softmax arm = cash
-META_REWARD     = "dsr"    # "dsr" (R3, default) or "composite" (old reward, ablation)
+META_REWARD     = "dsr"    # dsr (default), utility (= composite, the old reward) or
+                           # dir (beat the fixed split); env/rewards.py
 DSR_ETA         = 1.0 / 60.0
 VOL_TARGET      = 0.10     # R2: annualized vol target for the position overlay (0 = off)
 VOL_TARGET_CAP  = 1.5      # max leverage the overlay may apply

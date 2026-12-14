@@ -28,13 +28,16 @@ and so does the RL algorithm (--algo, --agent_algo, --meta_algo).  To compare
 algorithms or other settings side by side, use experiment.py.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
 import time
 
 import config
-from common.algos import NAMES as ALGO_NAMES, algo_of
+from env.rewards import AGENT_REWARDS, META_REWARDS, meta_reward_kind
+from common.algos import NAMES as ALGO_NAMES, algo_of, reward_of
+from common.experiment import copy_agents
 from common.training import forward_args, parse_net_arch
 
 
@@ -43,6 +46,29 @@ def sh(cmd):
     r = subprocess.run(cmd)
     if r.returncode != 0:
         raise RuntimeError(f"command failed: {' '.join(cmd)}")
+
+
+def cell_identity(d):
+    """(agent algo, meta algo, agent reward, meta reward) of a finished cell."""
+    agent = os.path.join(d, "models", "aggressive_agent")
+    meta_cfg = os.path.join(d, "models", "phase2", "config.json")
+    meta_reward = "dsr"
+    if os.path.isfile(meta_cfg):
+        with open(meta_cfg) as f:
+            meta_reward = json.load(f).get("meta_reward", "dsr")
+    return (algo_of(agent), algo_of(os.path.dirname(meta_cfg)), reward_of(agent),
+            meta_reward_kind(meta_reward))
+
+
+def agent_want(args, agent_algo, seed, tr_start, tr_end):
+    """What copy_agents must find in a cell's saved agents (see common/experiment.py)."""
+    passes = None if args.steps0 else float(config.QUICK_PASSES if args.quick
+                                            else args.passes0)
+    return {"algo": agent_algo, "reward_type": args.agent_reward,
+            "net_arch": list(args.net_arch), "weight_decay": args.weight_decay,
+            "cost_pct": args.cost_pct, "seed": seed, "passes": passes,
+            "timesteps": args.steps0 or None, "train_start": tr_start,
+            "train_end": tr_end, "crossfit": args.crossfit, "cf_folds": args.cf_folds}
 
 
 def build_parser():
@@ -81,8 +107,13 @@ def build_parser():
     p.add_argument("--no_cash", action="store_true")
     p.add_argument("--no_hmm",  action="store_true")
     p.add_argument("--vol_target", type=float, default=config.VOL_TARGET)
-    p.add_argument("--meta_reward", default=config.META_REWARD,
-                   choices=["dsr", "composite"])
+    p.add_argument("--meta_reward", default=config.META_REWARD, choices=META_REWARDS,
+                   help="Meta-agent reward: dsr, utility (= composite) or dir")
+    p.add_argument("--agent_reward", default=config.AGENT_REWARD, choices=AGENT_REWARDS,
+                   help="Agents' reward: utility, downside or dsr")
+    p.add_argument("--agents_from", default=None,
+                   help="Copy the trained agents, HMM and cross-fit data from this "
+                        "walk-forward folder (same fold/seed cell) instead of training them; their settings must match")
     # Cross-fitted meta training
     p.add_argument("--crossfit", action="store_true",
                    help="Train the meta-agent on out-of-sample agent behaviour")
@@ -116,7 +147,8 @@ def main():
     meta_algo = args.meta_algo or args.algo or config.META_ALGO
     size0 = forward_args(argparse.Namespace(
         net_arch=args.net_arch, weight_decay=args.weight_decay, passes=args.passes0,
-        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo]
+        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo,
+                                              "--agent_reward", args.agent_reward]
     size2 = forward_args(argparse.Namespace(
         net_arch=args.meta_net_arch, weight_decay=args.weight_decay,
         passes=args.passes2, steps=args.steps2, quick=args.quick)) \
@@ -132,13 +164,15 @@ def main():
         d = os.path.join(args.outroot, f"fold{year}", f"seed{seed}")
         os.makedirs(d, exist_ok=True)
         if os.path.isfile(os.path.join(d, "phase2_returns.csv")):
-            have = (algo_of(os.path.join(d, "models", "aggressive_agent")),
-                    algo_of(os.path.join(d, "models", "phase2")))
-            if have != (agent_algo, meta_algo):
+            have = cell_identity(d)
+            want = (agent_algo, meta_algo, args.agent_reward,
+                    meta_reward_kind(args.meta_reward))
+            if have != want:
                 raise SystemExit(
                     f"{d} already holds a finished cell trained with agents "
-                    f"{have[0]} / meta {have[1]}, not {agent_algo} / {meta_algo}. "
-                    "Use another --outroot for a different algorithm.")
+                    f"{have[0]} ({have[2]} reward) / meta {have[1]} ({have[3]} "
+                    f"reward), not {want[0]} ({want[2]}) / {want[1]} ({want[3]}). "
+                    "Use another --outroot for different algorithms or rewards.")
             print(f"[{k}/{len(cells)}] fold{year}/seed{seed} — done, skip")
             continue
 
@@ -152,21 +186,25 @@ def main():
 
         base = ["--data_csv", args.data_csv, "--ticker", args.ticker]
 
-        sh([py, "train_agents.py", "--start", tr_start, "--end", tr_end,
-            "--outdir", d, "--seed", str(seed),
-            "--workers", str(args.workers), "--cost_pct", str(args.cost_pct),
-            "--no_cnn"] + size0 + base)
+        if args.agents_from:
+            copy_agents(os.path.join(args.agents_from, f"fold{year}", f"seed{seed}"), d,
+                        agent_want(args, agent_algo, seed, tr_start, tr_end))
+        else:
+            sh([py, "train_agents.py", "--start", tr_start, "--end", tr_end,
+                "--outdir", d, "--seed", str(seed),
+                "--workers", str(args.workers), "--cost_pct", str(args.cost_pct),
+                "--no_cnn"] + size0 + base)
 
-        sh([py, "train_phase1.py", "--train_start", tr_start,
-            "--train_end", tr_end, "--outdir", d, "--seed", str(seed)]
-           + base)
+            sh([py, "train_phase1.py", "--train_start", tr_start,
+                "--train_end", tr_end, "--outdir", d, "--seed", str(seed)]
+               + base)
 
-        if args.crossfit:
-            sh([py, "train_crossfit.py", "--train_start", tr_start,
-                "--train_end", tr_end, "--outdir", d, "--seed", str(seed),
-                "--workers", str(args.workers),
-                "--cost_pct", str(args.cost_pct), "--folds", str(args.cf_folds)]
-               + size0 + base)
+            if args.crossfit:
+                sh([py, "train_crossfit.py", "--train_start", tr_start,
+                    "--train_end", tr_end, "--outdir", d, "--seed", str(seed),
+                    "--workers", str(args.workers),
+                    "--cost_pct", str(args.cost_pct), "--folds", str(args.cf_folds)]
+                   + size0 + base)
 
         p2 = [py, "train_phase2.py", "--train_start", tr_start,
               "--train_end", tr_end, "--modeldir", d, "--outdir", d,

@@ -84,6 +84,16 @@ walk-forward per value of any setting with interleaved, resumable cells, and
 tests, Deflated Sharpe over all variant × seed trials, behaviour, agents, overfitting,
 training time, and a settings table that flags anything else that differs).
 
+### E-A3 — Reward study (`env/rewards.py`, grid experiments, shared agents)
+Three agent rewards (`--agent_reward utility | downside | dsr`) and three meta-agent
+rewards (`--meta_reward dsr | utility | dir`); `dir` is the differential information ratio
+against the fixed split, the null that showed no meta-agent beats an equal split of its
+own agents. `experiment.py` takes `--vary` twice for a full grid and shares trained
+agents between variants that differ only in meta-agent settings
+(`walk_forward.py --agents_from`, settings checked). `compare_dashboard.py` adds the fixed
+split to every comparison and a Grid section for two factors. Tests:
+`tests/test_rewards.py` (33 checks).
+
 ## How to run
 
 ```bash

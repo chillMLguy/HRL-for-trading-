@@ -27,7 +27,10 @@ import subprocess
 import sys
 
 import config
+from env.rewards import AGENT_REWARDS, META_REWARDS
 from common.algos import NAMES as ALGO_NAMES
+from common.experiment import copy_agents
+from walk_forward import agent_want
 from common.training import forward_args, parse_net_arch
 
 
@@ -64,7 +67,13 @@ def main():
     p.add_argument("--no_cash", action="store_true")
     p.add_argument("--no_hmm",  action="store_true")
     p.add_argument("--vol_target", type=float, default=config.VOL_TARGET)
-    p.add_argument("--meta_reward", default=config.META_REWARD)
+    p.add_argument("--meta_reward", default=config.META_REWARD, choices=META_REWARDS,
+                   help="Meta-agent reward: dsr, utility (= composite) or dir")
+    p.add_argument("--agent_reward", default=config.AGENT_REWARD, choices=AGENT_REWARDS,
+                   help="Agents' reward: utility, downside or dsr")
+    p.add_argument("--agents_from", default=None,
+                   help="Copy the trained agents, HMM and cross-fit data from this "
+                        "finished run folder instead of training them; their settings must match")
     p.add_argument("--data_csv", default=config.DATA_CSV)
     p.add_argument("--crossfit", action="store_true",
                    help="Train the meta-agent on out-of-sample agent behaviour")
@@ -97,7 +106,8 @@ def main():
     meta_algo = args.meta_algo or args.algo or config.META_ALGO
     size0 = forward_args(argparse.Namespace(
         net_arch=args.net_arch, weight_decay=args.weight_decay, passes=args.passes0,
-        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo]
+        steps=args.steps0, quick=args.quick)) + ["--algo", agent_algo,
+                                              "--agent_reward", args.agent_reward]
     size2 = forward_args(argparse.Namespace(
         net_arch=args.meta_net_arch, weight_decay=args.weight_decay,
         passes=args.passes2, steps=args.steps2, quick=args.quick)) \
@@ -107,18 +117,24 @@ def main():
           "--end", args.train_end, "--outdir", args.outdir,
           "--seed", str(args.seed), "--cost_pct", str(args.cost_pct)] \
           + size0 + base
-    sh(p0)
+    if args.agents_from:
+        os.makedirs(args.outdir, exist_ok=True)
+        copy_agents(args.agents_from, args.outdir,
+                    agent_want(args, agent_algo, args.seed, args.train_start,
+                               args.train_end))
+    else:
+        sh(p0)
 
-    sh([py, "train_phase1.py", "--train_start", args.train_start,
-        "--train_end", args.train_end, "--outdir", args.outdir,
-        "--seed", str(args.seed)] + base)
+        sh([py, "train_phase1.py", "--train_start", args.train_start,
+            "--train_end", args.train_end, "--outdir", args.outdir,
+            "--seed", str(args.seed)] + base)
 
-    if args.crossfit:
-        cf = [py, "train_crossfit.py", "--train_start", args.train_start,
-              "--train_end", args.train_end, "--outdir", args.outdir,
-              "--seed", str(args.seed), "--cost_pct", str(args.cost_pct),
-              "--folds", str(args.cf_folds)] + size0 + base
-        sh(cf)
+        if args.crossfit:
+            cf = [py, "train_crossfit.py", "--train_start", args.train_start,
+                  "--train_end", args.train_end, "--outdir", args.outdir,
+                  "--seed", str(args.seed), "--cost_pct", str(args.cost_pct),
+                  "--folds", str(args.cf_folds)] + size0 + base
+            sh(cf)
 
     p2 = [py, "train_phase2.py", "--train_start", args.train_start,
           "--train_end", args.train_end, "--modeldir", args.outdir,

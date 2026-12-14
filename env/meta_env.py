@@ -17,8 +17,11 @@ original version:
     `vol_target_cap` (the execution env's max_pos is widened accordingly).
   * R3 — default reward is the Differential Sharpe Ratio (Moody & Saffell)
     of the executed net returns, plus the diversity bonus, turnover penalty
-    and the drawdown-zone penalty.  `meta_reward="composite"` keeps a
-    mean–variance composite for ablation.
+    and the drawdown-zone penalty.  `meta_reward="utility"` (old name
+    "composite") uses the mean–variance utility of the portfolio return, and
+    `meta_reward="dir"` the differential information ratio against the fixed
+    split (equal weight on every arm, same overlay and costs).  The shaping
+    terms are the same for all three; see env/rewards.py.
   * F8 — pass `start_index` so evaluation windows include warm feature/HMM
     history but trading starts exactly at the test boundary.
   * Cross-fitted training — pass `proposal_stream` and `hmm_stream` to replay
@@ -50,6 +53,7 @@ import gymnasium as gym
 from gymnasium import spaces
 from common.algos import load_model
 
+from env.rewards import DifferentialSharpe, META_REWARDS, meta_reward_kind  # noqa: F401
 from env.trading_env import TradingEnv, VIX_FEATURES
 from common.data import check_vix_dir
 from env.shadow import ShadowBooks
@@ -121,40 +125,6 @@ def meta_env_from_config(prices, subagents, hmm_detector, cfg, cost_pct, **kwarg
         perf_window=cfg.get("perf_window", 20), **kwargs)
 
 
-class DifferentialSharpe:
-    """
-    Moody & Saffell's Differential Sharpe Ratio on percent-scale returns.
-
-      A_t = A_{t-1} + η (r_t − A_{t-1});  B_t = B_{t-1} + η (r_t² − B_{t-1})
-      D_t = (B_{t-1} ΔA_t − ½ A_{t-1} ΔB_t) / (B_{t-1} − A_{t-1}²)^{3/2}
-
-    For the first `warmup` steps (moments not yet formed) the plain scaled
-    return is emitted instead.
-    """
-
-    def __init__(self, eta=CFG.DSR_ETA, warmup=20, ret_scale=100.0):
-        self.eta, self.warmup, self.ret_scale = eta, int(warmup), ret_scale
-        self.reset()
-
-    def reset(self):
-        self.A, self.B, self.n = 0.0, 0.0, 0
-
-    def step(self, net_ret):
-        r = float(net_ret) * self.ret_scale
-        self.n += 1
-        dA = r - self.A
-        dB = r * r - self.B
-        if self.n <= self.warmup:
-            self.A += self.eta * dA
-            self.B += self.eta * dB
-            return r
-        denom = max(self.B - self.A * self.A, 1e-8) ** 1.5
-        dsr = (self.B * dA - 0.5 * self.A * dB) / denom
-        self.A += self.eta * dA
-        self.B += self.eta * dB
-        return float(np.clip(dsr, -10.0, 10.0))
-
-
 # ── Meta environment ─────────────────────────────────────────────────────────
 
 class MetaTradingEnv(gym.Env):
@@ -217,7 +187,8 @@ class MetaTradingEnv(gym.Env):
     ):
         super().__init__()
 
-        assert meta_reward in ("dsr", "composite")
+        assert meta_reward in META_REWARDS, f"meta_reward must be one of {META_REWARDS}"
+        self._reward_kind = meta_reward_kind(meta_reward)
         self.prices       = prices
         self.subagents    = subagents
         self.hmm          = hmm_detector
@@ -237,12 +208,13 @@ class MetaTradingEnv(gym.Env):
         exec_cap = self.vol_cap if self.vol_target > 0 else 1.0
         self._env = TradingEnv(
             prices,
-            lam_var=(lam_var_meta if meta_reward == "composite" else 0.0),
+            lam_var=(lam_var_meta if self._reward_kind == "utility" else 0.0),
             max_pos=exec_cap,
             bars_per_year=ann, cost_pct=cost_pct,
             dd_free=dd_free, dd_max=dd_max, eval_mode=eval_mode,
             cnn_model_path=cnn_model_path, start_index=start_index,
             train_episode_bars=train_episode_bars, vix=vix,
+            reward_type="utility",
         )
         self.warmup      = self._env.warmup
         self.start_index = self._env.start_index
@@ -372,6 +344,7 @@ class MetaTradingEnv(gym.Env):
         self._books.reset(self._env.t)
         self._dsr.reset()
         self._prev_w = np.full(self._n_act, 1.0 / self._n_act)
+        self._fixed_pos = 0.0          # the fixed split's executed position (dir)
         self._lever  = self._leverage(self._env.t)
         self._propose()
         return self._make_obs(), {}
@@ -399,8 +372,11 @@ class MetaTradingEnv(gym.Env):
         # Reward
         diversity = self._entropy(weights)
         turnover  = float(np.abs(weights - self._prev_w).sum())
-        if self.meta_reward == "dsr":
+        fixed_ret = self._fixed_split_return(t0, info["price_ret"])
+        if self._reward_kind == "dsr":
             core = self._dsr.step(info["net_ret"]) - info["dd_penalty"]
+        elif self._reward_kind == "dir":
+            core = self._dsr.step(info["net_ret"] - fixed_ret) - info["dd_penalty"]
         else:
             core = base_reward
         meta_reward = float(core + self.alpha * diversity - self.beta * turnover)
@@ -422,11 +398,26 @@ class MetaTradingEnv(gym.Env):
             "diversity":     diversity,
             "turnover":      turnover,
             "base_reward":   float(base_reward),
+            "fixed_ret":     float(fixed_ret),
         })
         if self._K:
             info["hmm_post"] = self._hmm_post(self._env.t)
 
         return self._make_obs(), meta_reward, done, truncated, info
+
+    def _fixed_split_return(self, t, price_ret):
+        """
+        Net return of the fixed split on this bar: equal weight on every arm
+        (agents and cash), the same agent proposals, vol overlay, position cap
+        and costs as the meta-agent.  The 'dir' reward is measured against it.
+        """
+        raw = float(np.mean(np.append(self._proposals_pos,
+                                      np.zeros(self._n_act - N_AGENTS))))
+        pos = float(np.clip(raw * self._leverage(t), -self._env.max_pos,
+                            self._env.max_pos))
+        ret = pos * float(price_ret) - float(self.cost_pct) * abs(pos - self._fixed_pos)
+        self._fixed_pos = pos
+        return ret
 
     @staticmethod
     def _entropy(w):
