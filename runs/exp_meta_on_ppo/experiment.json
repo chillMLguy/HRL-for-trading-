@@ -1,0 +1,96 @@
+{
+  "name": "exp_meta_on_ppo",
+  "factor": "meta_algo",
+  "baseline": "ppo",
+  "variants": [
+    {
+      "label": "ppo",
+      "value": "ppo",
+      "flags": [
+        "--meta_algo",
+        "ppo"
+      ],
+      "root": "runs/exp_algos/ppo",
+      "reused": true,
+      "settings": {
+        "agent_algo": "ppo",
+        "meta_algo": "ppo",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "sac",
+      "value": "sac",
+      "flags": [
+        "--meta_algo",
+        "sac"
+      ],
+      "root": "runs/exp_meta_on_ppo/sac",
+      "reused": false,
+      "settings": {
+        "agent_algo": "ppo",
+        "meta_algo": "sac",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    }
+  ],
+  "years": [
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "walk_forward_args": [
+    "--agent_algo",
+    "ppo",
+    "--crossfit"
+  ],
+  "created": "2026-12-10T22:59:33",
+  "updated": "2026-12-10T22:59:33",
+  "command": "python experiment.py --outroot runs/exp_meta_on_ppo --vary meta_algo ppo sac --agent_algo ppo --reuse ppo=runs/exp_algos/ppo --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit"
+}
