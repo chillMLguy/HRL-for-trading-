@@ -1,0 +1,14 @@
+model,window,proposals,sharpe,bars,bh_sharpe
+aggressive,train,,2.042,5361,0.557
+aggressive,val,,0.435,1295,0.89
+balanced,train,,0.963,5361,0.557
+balanced,val,,0.855,1295,0.89
+conservative,train,,1.715,5361,0.557
+conservative,val,,0.943,1295,0.89
+meta_rl,train,out_of_sample,1.095,2541,0.475
+meta_rl,val,out_of_sample,1.435,847,1.141
+equal_weight,train,out_of_sample,0.546,2541,0.475
+equal_weight,val,out_of_sample,0.918,847,1.141
+aggressive,stream,out_of_sample,0.495,3388,0.576
+balanced,stream,out_of_sample,0.58,3388,0.576
+conservative,stream,out_of_sample,0.386,3388,0.576

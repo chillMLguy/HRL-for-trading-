@@ -1,0 +1,427 @@
+{
+  "name": "exp_rewards",
+  "factor": "agent_reward x meta_reward",
+  "factors": [
+    {
+      "name": "agent_reward",
+      "values": [
+        "utility",
+        "downside",
+        "dsr"
+      ],
+      "labels": [
+        "utility",
+        "downside",
+        "dsr"
+      ]
+    },
+    {
+      "name": "meta_reward",
+      "values": [
+        "dsr",
+        "utility",
+        "dir"
+      ],
+      "labels": [
+        "dsr",
+        "utility",
+        "dir"
+      ]
+    }
+  ],
+  "baseline": "utility_dsr",
+  "variants": [
+    {
+      "label": "utility_dsr",
+      "levels": {
+        "agent_reward": "utility",
+        "meta_reward": "dsr"
+      },
+      "value": "utility dsr",
+      "flags": [
+        "--agent_reward",
+        "utility",
+        "--meta_reward",
+        "dsr"
+      ],
+      "root": "runs/wf_2020_2025",
+      "reused": true,
+      "agents_from": null,
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "utility",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "utility_utility",
+      "levels": {
+        "agent_reward": "utility",
+        "meta_reward": "utility"
+      },
+      "value": "utility utility",
+      "flags": [
+        "--agent_reward",
+        "utility",
+        "--meta_reward",
+        "utility"
+      ],
+      "root": "runs/exp_rewards/utility_utility",
+      "reused": false,
+      "agents_from": "utility_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "utility",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "utility",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "utility_dir",
+      "levels": {
+        "agent_reward": "utility",
+        "meta_reward": "dir"
+      },
+      "value": "utility dir",
+      "flags": [
+        "--agent_reward",
+        "utility",
+        "--meta_reward",
+        "dir"
+      ],
+      "root": "runs/exp_rewards/utility_dir",
+      "reused": false,
+      "agents_from": "utility_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "utility",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dir",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "downside_dsr",
+      "levels": {
+        "agent_reward": "downside",
+        "meta_reward": "dsr"
+      },
+      "value": "downside dsr",
+      "flags": [
+        "--agent_reward",
+        "downside",
+        "--meta_reward",
+        "dsr"
+      ],
+      "root": "runs/exp_rewards/downside_dsr",
+      "reused": false,
+      "agents_from": null,
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "downside",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "downside_utility",
+      "levels": {
+        "agent_reward": "downside",
+        "meta_reward": "utility"
+      },
+      "value": "downside utility",
+      "flags": [
+        "--agent_reward",
+        "downside",
+        "--meta_reward",
+        "utility"
+      ],
+      "root": "runs/exp_rewards/downside_utility",
+      "reused": false,
+      "agents_from": "downside_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "downside",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "utility",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "downside_dir",
+      "levels": {
+        "agent_reward": "downside",
+        "meta_reward": "dir"
+      },
+      "value": "downside dir",
+      "flags": [
+        "--agent_reward",
+        "downside",
+        "--meta_reward",
+        "dir"
+      ],
+      "root": "runs/exp_rewards/downside_dir",
+      "reused": false,
+      "agents_from": "downside_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "downside",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dir",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "dsr_dsr",
+      "levels": {
+        "agent_reward": "dsr",
+        "meta_reward": "dsr"
+      },
+      "value": "dsr dsr",
+      "flags": [
+        "--agent_reward",
+        "dsr",
+        "--meta_reward",
+        "dsr"
+      ],
+      "root": "runs/exp_rewards/dsr_dsr",
+      "reused": false,
+      "agents_from": null,
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "dsr",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dsr",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "dsr_utility",
+      "levels": {
+        "agent_reward": "dsr",
+        "meta_reward": "utility"
+      },
+      "value": "dsr utility",
+      "flags": [
+        "--agent_reward",
+        "dsr",
+        "--meta_reward",
+        "utility"
+      ],
+      "root": "runs/exp_rewards/dsr_utility",
+      "reused": false,
+      "agents_from": "dsr_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "dsr",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "utility",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    },
+    {
+      "label": "dsr_dir",
+      "levels": {
+        "agent_reward": "dsr",
+        "meta_reward": "dir"
+      },
+      "value": "dsr dir",
+      "flags": [
+        "--agent_reward",
+        "dsr",
+        "--meta_reward",
+        "dir"
+      ],
+      "root": "runs/exp_rewards/dsr_dir",
+      "reused": false,
+      "agents_from": "dsr_dsr",
+      "settings": {
+        "agent_algo": "sac",
+        "meta_algo": "sac",
+        "agent_reward": "dsr",
+        "cost_pct": 2e-05,
+        "training_mode": "crossfit",
+        "net_arch": [
+          32,
+          32
+        ],
+        "meta_net_arch": [
+          32,
+          32
+        ],
+        "weight_decay": 0.01,
+        "agent_passes": 15.0,
+        "meta_passes": 15.0,
+        "vol_target": 0.1,
+        "meta_reward": "dir",
+        "use_cash": true,
+        "use_hmm": true,
+        "use_vix": true,
+        "vix_lag_days": 1
+      }
+    }
+  ],
+  "shared_agents": true,
+  "years": [
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "walk_forward_args": [
+    "--crossfit",
+    "--no_compare_leaked"
+  ],
+  "created": "2026-12-14T19:52:37",
+  "updated": "2026-12-14T19:52:37",
+  "command": "python experiment.py --outroot runs/exp_rewards --vary agent_reward utility downside dsr --vary meta_reward dsr utility dir --reuse utility_dsr=runs/wf_2020_2025 --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 --crossfit --no_compare_leaked"
+}
