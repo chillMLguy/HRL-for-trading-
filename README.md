@@ -283,6 +283,55 @@ The fixed split behind `dir` puts equal weight on every agent and on cash, with 
 proposals, vol overlay, cap and costs. Agent configs record `reward_type`; runs from before
 have none and count as `utility`.
 
+## The risk ladder: number of agents
+
+`config.py`, `--n_agents N` in `run_all.py` and `walk_forward.py` (1 to 11, default 3).
+Every agent sits at a risk level u from 0 (most conservative) to 1 (riskiest). Three
+calibrated anchors fix u = 0, 0.5 and 1; an agent between two anchors takes every
+parameter by geometric interpolation, so a ladder's agents are evenly spaced in log risk
+aversion, log exposure cap and log drawdown zones. N agents sit at u = 1, (N−2)/(N−1),
+…, 0. One agent is the aggressive one: with the cash arm it spans the same exposure range
+(0 to a full position) as the bigger ladders, so a 1-agent run can time exposure but not
+choose a risk profile. Three agents are exactly the old three.
+
+| Agent | u | λ (risk aversion) | Cap | Drawdown free | Drawdown max | In ladders |
+|---|---|---|---|---|---|---|
+| `aggressive` | 1 | 2.0 | 1.00 | 4.0% | 20.0% | 1, 3, 5, 7 |
+| `risk83` | 5/6 | 3.63 | 0.84 | 3.6% | 16.9% | 7 |
+| `risk75` | 3/4 | 4.90 | 0.77 | 3.5% | 15.5% | 5 |
+| `risk67` | 2/3 | 6.60 | 0.71 | 3.3% | 14.2% | 7 |
+| `balanced` | 1/2 | 12.0 | 0.60 | 3.0% | 12.0% | 3, 5, 7 |
+| `risk33` | 1/3 | 17.9 | 0.48 | 2.6% | 10.5% | 7 |
+| `risk25` | 1/4 | 21.9 | 0.42 | 2.4% | 9.8% | 5 |
+| `risk17` | 1/6 | 26.8 | 0.38 | 2.3% | 9.2% | 7 |
+| `conservative` | 0 | 40.0 | 0.30 | 2.0% | 8.0% | 3, 5, 7 |
+
+- **Seeds.** An agent's seed is the cell's seed plus its own offset (0, 1, 2 for the
+  anchors, as before), so an agent trains the same whichever ladder it is in.
+- **Nested ladders.** `walk_forward.py --agents_from` copies the agents a source cell
+  has in common with this ladder (checked: algorithm, reward, preset, seed, window, cost,
+  training length, cross-fit folds) and trains only the others, in the cell and in every
+  cross-fit fold. The 5- and 7-agent runs then hold the very same three anchor agents
+  as the 3-agent run.
+- **Processes.** `--n_agents` sets `HRL_N_AGENTS` for every script it starts. To run one
+  script on a 5-agent run by hand: `HRL_N_AGENTS=5 python evaluate_phase2.py ...`. Runs
+  record their agents; a script started with another ladder stops with this hint.
+- **Rule-based allocators.** The HMM and vol-regime weight maps are written for the
+  anchors and spread over any ladder by interpolating each row in u (unchanged for 3).
+- **Dashboards** read each run's agents from its files. Agents take one ordinal colour
+  ramp (darker = riskier); "Risk level of the allocation by volatility regime" shows the
+  weight-averaged u of the agents held, cash left out.
+
+The ladder study (Experiment A4):
+
+```bash
+caffeinate -i python experiment.py --outroot runs/exp_agents \
+  --vary n_agents 1 3 5 7 --labels n1 n3 n5 n7 --baseline n3 \
+  --reuse n3=runs/wf_2020_2025 \
+  --years 2020 2021 2022 2023 2024 2025 --seeds 0 1 2 3 4 \
+  --crossfit --no_compare_leaked --workers 4
+```
+
 ## RL algorithms
 
 `common/algos.py` builds and loads every model. `--algo` sets the agents and the
@@ -388,7 +437,8 @@ pretrain_cnn.py        Optional CNN features (off unless you run this)
 env/                   TradingEnv, MetaTradingEnv, shadow books, CNN model
 regime/                HMM detector and rule-based allocators
 common/                Price loading, statistics, validation-Sharpe callback, cross-fit folds,
-                       RL algorithms (algos.py), experiment bookkeeping (experiment.py)
+                       RL algorithms (algos.py), experiment bookkeeping (experiment.py),
+                       which agents a run has (agents.py)
 tests/                 Mechanical checks of the environments and the dashboard
 data/spy_vix.csv       SPY and VIX daily closes, so every run uses identical data
 data/prices.csv        ^DJI daily closes used by earlier branches

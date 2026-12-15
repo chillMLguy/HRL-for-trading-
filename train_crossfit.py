@@ -3,7 +3,7 @@ Build the out-of-sample proposal stream for cross-fitted meta training.
 
 For each block at the end of the training window (see common/crossfit.py):
 
-  1. train the three agents on the bars before the block   (train_agents.py)
+  1. train the agents on the bars before the block         (train_agents.py)
   2. fit the HMM on the same bars                          (train_phase1.py)
   3. roll both over the block and record what they propose
 
@@ -41,13 +41,14 @@ def sh(cmd):
         raise SystemExit(f"command failed: {' '.join(cmd)}")
 
 
-def propose_block(fold_dir, prices, start, end, cost_pct, ann):
-    """What fold_dir's agents and HMM propose on bars [start, end) of `prices`."""
+def propose_block(fold_dir, prices, start, end, cost_pct, ann, agents=None):
+    """What fold_dir's agents (all of AGENT_ORDER by default) and HMM propose on
+    bars [start, end) of `prices`."""
     lo = max(0, start - config.WARM_BARS)
     warm = prices.iloc[lo: min(end + 1, len(prices))]
     first = start - lo
     actions = {}
-    for name in AGENT_ORDER:
+    for name in (AGENT_ORDER if agents is None else agents):
         agent_dir = os.path.join(fold_dir, "models", f"{name}_agent")
         check_vix_dir(agent_dir, f"{name} agent in {fold_dir}")
         model = load_model(os.path.join(agent_dir, "best_model"))
@@ -127,27 +128,45 @@ def main():
         print(f"\n=== Fold {k}/{len(edges)}: fit {args.train_start} to {fit_end}, "
               f"propose {fit_end} to {last} ===", flush=True)
 
-        if os.path.isfile(part_path):
-            first = os.path.join(fold_dir, "models", f"{AGENT_ORDER[0]}_agent")
-            had = (algo_of(first), reward_of(first))
+        # A fold may already hold some of the agents (a finished fold, or agents
+        # copied from a run with an overlapping ladder): train only the others.
+        have = [a for a in AGENT_ORDER if os.path.isfile(
+            os.path.join(fold_dir, "models", f"{a}_agent", "best_model.zip"))]
+        for name in have:
+            agent_dir = os.path.join(fold_dir, "models", f"{name}_agent")
+            had = (algo_of(agent_dir), reward_of(agent_dir))
             if had != (args.algo, args.agent_reward):
-                raise SystemExit(f"{fold_dir} holds {had[0]} fold agents with the "
-                                 f"{had[1]} reward, not {args.algo} / {args.agent_reward}. "
-                                 "Use another run folder.")
-            print("  already finished, skipping")
-        else:
-            fold_seed = args.seed + 1000 * k
+                raise SystemExit(f"{fold_dir} holds a {name} fold agent ({had[0]}, "
+                                 f"{had[1]} reward), not {args.algo} / "
+                                 f"{args.agent_reward}. Use another run folder.")
+        missing = [a for a in AGENT_ORDER if a not in have]
+        fold_seed = args.seed + 1000 * k
+        if missing:
             sh([py, "train_agents.py", "--start", args.train_start, "--end", fit_end,
                 "--outdir", fold_dir, "--seed", str(fold_seed), "--no_cnn",
-                "--workers", str(args.workers), "--cost_pct", str(args.cost_pct)]
-               + size + base)
+                "--workers", str(args.workers), "--cost_pct", str(args.cost_pct),
+                "--agents", *missing] + size + base)
+        if not os.path.isfile(os.path.join(fold_dir, "models", "phase1", "hmm_model.pkl")):
             sh([py, "train_phase1.py", "--train_start", args.train_start,
                 "--train_end", fit_end, "--outdir", fold_dir,
                 "--seed", str(fold_seed), "--cost_pct", str(args.cost_pct)] + base)
-            propose_block(fold_dir, prices, start, end, args.cost_pct,
-                          ann).to_csv(part_path)
 
-        part = pd.read_csv(part_path, parse_dates=["date"], index_col="date")
+        part = (pd.read_csv(part_path, parse_dates=["date"], index_col="date")
+                if os.path.isfile(part_path) else None)
+        need = [a for a in AGENT_ORDER
+                if part is None or f"a_{a}" not in part.columns or a in missing]
+        if need:
+            new = propose_block(fold_dir, prices, start, end, args.cost_pct, ann,
+                                agents=need)
+            if part is not None:
+                keep = part.drop(columns=[f"a_{a}" for a in need], errors="ignore")
+                new = keep.join(new[[f"a_{a}" for a in need]], how="outer")
+            new.to_csv(part_path)
+            part = pd.read_csv(part_path, parse_dates=["date"], index_col="date")
+        else:
+            print("  already finished, skipping")
+        part = part[[f"a_{a}" for a in AGENT_ORDER]
+                    + [c for c in part.columns if c.startswith("hmm_")]]
         part.insert(0, "fold", k)
         parts.append(part)
 

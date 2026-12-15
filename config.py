@@ -82,11 +82,96 @@ REWARD_SCALE = 100.0
 # Agent reward (env/rewards.py): utility (above, default), downside (only losses
 # penalised, λ × 2) or dsr (differential Sharpe); --agent_reward in the scripts.
 AGENT_REWARD = "utility"
-AGENT_PRESETS = {
-    "aggressive":   dict(lam_var=2.0,  max_pos=1.0, dd_free=0.04, dd_max=0.20),
-    "balanced":     dict(lam_var=12.0, max_pos=0.6, dd_free=0.03, dd_max=0.12),
-    "conservative": dict(lam_var=40.0, max_pos=0.3, dd_free=0.02, dd_max=0.08),
+
+# The ladder (Experiment A4).  Each agent sits at a risk level u from 0 (most
+# conservative) to 1 (riskiest).  Three calibrated anchors fix u = 0, 0.5 and 1;
+# an agent between two anchors takes every parameter by geometric (log-linear)
+# interpolation, so the agents of a ladder are evenly spaced in log risk aversion,
+# log exposure cap and log drawdown zones.  n agents sit at u = 1, (n−2)/(n−1),
+# ..., 0, riskiest first.  One agent is the aggressive one: with the cash arm it
+# spans the same exposure range (0 to cap 1.0) as every bigger ladder, so a
+# 1-agent run times exposure but cannot choose a risk profile.  n = 3 gives
+# exactly the three anchors, so every 3-agent run is unchanged.
+LADDER_ANCHORS = {
+    1.0: ("aggressive",   dict(lam_var=2.0,  max_pos=1.0, dd_free=0.04, dd_max=0.20)),
+    0.5: ("balanced",     dict(lam_var=12.0, max_pos=0.6, dd_free=0.03, dd_max=0.12)),
+    0.0: ("conservative", dict(lam_var=40.0, max_pos=0.3, dd_free=0.02, dd_max=0.08)),
 }
+# Seed offset of each agent: an agent's seed does not depend on which other agents
+# are in its ladder, so the same agent trains identically in every ladder.
+ANCHOR_SEED_OFFSET = {"aggressive": 0, "balanced": 1, "conservative": 2}
+
+
+MAX_AGENTS = 11
+
+
+def ladder_levels(n):
+    """Risk levels of an n-agent ladder, riskiest first."""
+    n = int(n)
+    if not 1 <= n <= MAX_AGENTS:
+        raise ValueError(f"A ladder has 1 to {MAX_AGENTS} agents, not {n}")
+    if n == 1:
+        return [1.0]
+    return [1.0 - i / (n - 1) for i in range(n)]
+
+
+def agent_name(u):
+    """'aggressive' / 'balanced' / 'conservative' at the anchors, else 'risk<100u>'."""
+    for a, (name, _) in LADDER_ANCHORS.items():
+        if abs(u - a) < 1e-9:
+            return name
+    return f"risk{int(round(100 * u)):02d}"
+
+
+def ladder_preset(u):
+    """Reward and cap parameters of the agent at risk level u (0 ≤ u ≤ 1)."""
+    u = float(u)
+    if not 0.0 <= u <= 1.0:
+        raise ValueError(f"risk level {u} outside [0, 1]")
+    for a, (_, preset) in LADDER_ANCHORS.items():
+        if abs(u - a) < 1e-9:
+            return dict(preset)
+    lo = max(a for a in LADDER_ANCHORS if a < u)
+    hi = min(a for a in LADDER_ANCHORS if a > u)
+    t = (u - lo) / (hi - lo)
+    p0, p1 = LADDER_ANCHORS[lo][1], LADDER_ANCHORS[hi][1]
+    return {k: float(f"{p0[k] ** (1 - t) * p1[k] ** t:.4g}") for k in p0}
+
+
+def risk_ladder(n):
+    """{agent name: preset} of an n-agent ladder, riskiest first."""
+    levels = ladder_levels(n)
+    names = [agent_name(u) for u in levels]
+    return {name: ladder_preset(u) for name, u in zip(names, levels)}
+
+
+def agent_level(name):
+    """Risk level u of a ladder agent from its name (exact for every ladder)."""
+    for a, (anchor, _) in LADDER_ANCHORS.items():
+        if name == anchor:
+            return a
+    for n in range(2, MAX_AGENTS + 1):
+        for u in ladder_levels(n):
+            if agent_name(u) == name:
+                return u
+    if name.startswith("risk") and name[4:].isdigit():
+        return int(name[4:]) / 100.0
+    raise ValueError(f"{name!r} is not a ladder agent")
+
+
+def agent_seed_offset(name):
+    """Added to the cell (or fold) seed to seed this agent's training."""
+    if name in ANCHOR_SEED_OFFSET:
+        return ANCHOR_SEED_OFFSET[name]
+    return 10 + int(round(100 * agent_level(name)))
+
+
+# Number of agents of every script started in this process tree.  run_all.py and
+# walk_forward.py --n_agents set it; each run records its agents, and evaluation
+# stops with a hint if they differ.  To run a single script on a 5-agent run:
+#     HRL_N_AGENTS=5 python evaluate_phase2.py ...
+N_AGENTS = int(os.environ.get("HRL_N_AGENTS", "3"))
+AGENT_PRESETS = risk_ladder(N_AGENTS)
 
 # ── Meta layer (R1/R2/R3) ────────────────
 META_USE_CASH   = True     # R1: 4th softmax arm = cash

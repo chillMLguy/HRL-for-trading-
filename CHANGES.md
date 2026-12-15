@@ -94,6 +94,19 @@ agents between variants that differ only in meta-agent settings
 split to every comparison and a Grid section for two factors. Tests:
 `tests/test_rewards.py` (33 checks).
 
+### E-A4 — Ladder study (`config.py` risk ladder, `--n_agents`, nested agent reuse)
+Any number of agents from 1 to 11 (`--n_agents`). The three calibrated presets are the
+anchors at risk levels 0, 0.5 and 1; other agents interpolate every parameter
+geometrically between them, evenly spaced in u. Three agents are unchanged (presets,
+order, seeds, allocator maps). Each agent's seed depends only on the agent, so
+`--agents_from` copies the agents two ladders share and trains the rest, in the cell and
+in every cross-fit fold (`train_crossfit.py` trains only the missing fold agents).
+`experiment.py --vary n_agents` shares agents this way, from a reused folder or the
+biggest ladder. Runs record their agents and scripts stop on a ladder mismatch
+(`HRL_N_AGENTS`). Dashboards read each run's agents, colour them on one ordinal ramp,
+and show the allocation's risk level by regime, weight variation and arms in use.
+Tests: `tests/test_ladder.py` (40 checks).
+
 ## How to run
 
 ```bash

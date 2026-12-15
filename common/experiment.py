@@ -18,6 +18,7 @@ import re
 import shutil
 
 import config
+from common.agents import recorded_agents
 from common.algos import algo_of, reward_of
 from env.rewards import meta_reward_kind
 
@@ -77,14 +78,22 @@ def _json(*parts):
         return json.load(f)
 
 
+def cell_agents(cell_dir):
+    """The agents of a cell, riskiest first (cells before A4 have the three anchors)."""
+    return recorded_agents(cell_dir) or ["aggressive", "balanced", "conservative"]
+
+
 def cell_settings(cell_dir):
     """The settings that must match for two cells to be comparable."""
     meta = _json(cell_dir, "models", "phase2", "config.json")
-    agent = _json(cell_dir, "models", "aggressive_agent", "config.json")
+    agents = cell_agents(cell_dir)
+    first = os.path.join(cell_dir, "models", f"{agents[0]}_agent")
+    agent = _json(first, "config.json")
     return {
-        "agent_algo": algo_of(os.path.join(cell_dir, "models", "aggressive_agent")),
+        "agents": agents,
+        "agent_algo": algo_of(first),
         "meta_algo": algo_of(os.path.join(cell_dir, "models", "phase2")),
-        "agent_reward": reward_of(os.path.join(cell_dir, "models", "aggressive_agent")),
+        "agent_reward": reward_of(first),
         "cost_pct": meta.get("cost_pct"),
         "training_mode": meta.get("training_mode", "in_sample"),
         "net_arch": agent.get("net_arch"),
@@ -108,6 +117,8 @@ def intended_settings(wf_args):
     passes = lambda p, steps: (None if steps else
                                float(config.QUICK_PASSES if wf_args.quick else p))
     return {
+        "agents": list(config.risk_ladder(getattr(wf_args, "n_agents", None)
+                                          or config.N_AGENTS)),
         "agent_algo": agent_algo, "meta_algo": meta_algo,
         "agent_reward": wf_args.agent_reward,
         "cost_pct": wf_args.cost_pct,
@@ -160,38 +171,74 @@ def load_experiment(outroot):
 # nothing else can share one set of agents, HMM and cross-fit data per cell.
 META_ONLY_FLAGS = {"meta_reward", "meta_algo", "meta_net_arch", "passes2", "steps2",
                    "vol_target", "no_cash", "no_hmm", "no_compare_leaked"}
-AGENT_NAMES = ("aggressive", "balanced", "conservative")
+# Flags that change which agents a cell has: variants that differ in these share
+# the agents their ladders have in common and train only the others.
+AGENT_SET_FLAGS = {"n_agents"}
 
 
-def agents_mismatch(src, want):
-    """
-    [(what, found, wanted)] between the agents saved in cell `src` and what this
-    run would train.  `want` keys: algo, reward_type, net_arch, weight_decay,
-    cost_pct, seed, passes (or timesteps), train_start, train_end, crossfit,
-    cf_folds.  Empty when the saved agents can stand in for new ones.
-    """
+def _close(a, b):
+    return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(b)))
+
+
+def _agent_problems(cfg, name, want):
+    """[(what, found, wanted)] between one saved agent's config.json and `want`."""
     out = []
-    for name in AGENT_NAMES:
-        d = os.path.join(src, "models", f"{name}_agent")
-        if not os.path.isfile(os.path.join(d, "best_model.zip")):
-            return [(f"{name} agent", "missing", os.path.join(d, "best_model.zip"))]
-    cfg = _json(src, "models", "aggressive_agent", "config.json")
+    seed = cfg.get("seed")
     have = {"algo": cfg.get("algo", "sac"), "reward_type": cfg.get("reward_type", "utility"),
             "net_arch": cfg.get("net_arch"), "weight_decay": cfg.get("weight_decay", 0.0),
-            "cost_pct": cfg.get("cost_pct"), "seed": cfg.get("seed")}
+            "cost_pct": cfg.get("cost_pct"),
+            "seed": None if seed is None else seed - config.agent_seed_offset(name)}
     for key, h in have.items():
         w = want.get(key)
         if w is None or h is None:
             continue
-        same = abs(float(h) - float(w)) < 1e-12 if isinstance(w, float) else h == w
+        same = _close(h, w) if isinstance(w, float) else h == w
         if not same:
-            out.append((key, h, w))
+            out.append((f"{name}: {key}", h, w))
     if want.get("timesteps"):
         if cfg.get("timesteps") != want["timesteps"]:
-            out.append(("agent steps", cfg.get("timesteps"), want["timesteps"]))
+            out.append((f"{name}: agent steps", cfg.get("timesteps"), want["timesteps"]))
     elif want.get("passes") is not None and cfg.get("passes") is not None:
         if abs(float(cfg["passes"]) - float(want["passes"])) > max(0.5, 0.1 * want["passes"]):
-            out.append(("agent passes", cfg["passes"], want["passes"]))
+            out.append((f"{name}: agent passes", cfg["passes"], want["passes"]))
+    preset, wanted = cfg.get("preset"), (want.get("presets") or {}).get(name)
+    if preset and wanted and (set(preset) != set(wanted)
+                              or not all(_close(preset[k], wanted[k]) for k in wanted)):
+        out.append((f"{name}: preset", preset, wanted))
+    return out
+
+
+def _fold_dirs(src):
+    root = os.path.join(src, "crossfit")
+    if not os.path.isdir(root):
+        return []
+    return sorted(os.path.join(root, d) for d in os.listdir(root)
+                  if re.fullmatch(r"fold\d+", d))
+
+
+def reusable_agents(src, agents, crossfit):
+    """The agents of `agents` that cell `src` holds, in every cross-fit fold too."""
+    have = []
+    for name in agents:
+        dirs = [src] + (_fold_dirs(src) if crossfit else [])
+        if all(os.path.isfile(os.path.join(d, "models", f"{name}_agent", "best_model.zip"))
+               for d in dirs):
+            have.append(name)
+    return have
+
+
+def agents_mismatch(src, want, agents=None):
+    """
+    [(what, found, wanted)] between the agents saved in cell `src` that this run
+    would reuse and what it would train.  `want` keys: algo, reward_type, net_arch,
+    weight_decay, cost_pct, seed, passes (or timesteps), presets, train_start,
+    train_end, crossfit, cf_folds.  Empty when they can stand in for new ones.
+    """
+    agents = list(agents or config.AGENT_PRESETS)
+    out = []
+    for name in reusable_agents(src, agents, want.get("crossfit")):
+        out += _agent_problems(_json(src, "models", f"{name}_agent", "config.json"),
+                               name, want)
     p1 = _json(src, "models", "phase1", "config.json")
     if not p1 or not os.path.isfile(os.path.join(src, "models", "phase1", "hmm_model.pkl")):
         out.append(("phase 1 (HMM)", "missing", "models/phase1"))
@@ -208,19 +255,53 @@ def agents_mismatch(src, want):
     return out
 
 
-def copy_agents(src, dst, want):
-    """Copy agents, HMM and cross-fit data of cell `src` into `dst` after checking them."""
-    problems = agents_mismatch(src, want)
+def _set_agent_order(path, agents):
+    """Record this run's agents in a copied config.json."""
+    if os.path.isfile(path):
+        with open(path) as f:
+            cfg = json.load(f)
+        cfg["agent_order"] = list(agents)
+        if "agent_presets" in cfg:
+            cfg["agent_presets"] = {a: config.risk_ladder(len(agents))[a] for a in agents}
+        with open(path, "w") as f:
+            json.dump(cfg, f, indent=2)
+
+
+def copy_agents(src, dst, want, agents=None):
+    """
+    Copy from cell `src` into `dst`, after checking them, the HMM, the cross-fit
+    data and every agent of `agents` (this run's ladder) that `src` holds.
+    Returns the agents copied; the caller trains the others.
+    """
+    agents = list(agents or config.AGENT_PRESETS)
+    problems = agents_mismatch(src, want, agents)
     if problems:
         lines = "\n".join(f"  {k}: found {h!r}, this run needs {w!r}" for k, h, w in problems)
         raise SystemExit(f"Cannot reuse the agents in {src}:\n{lines}")
-    for name in [f"{n}_agent" for n in AGENT_NAMES] + ["phase1"]:
+    crossfit = bool(want.get("crossfit"))
+    have = reusable_agents(src, agents, crossfit)
+    for name in [f"{n}_agent" for n in have] + ["phase1"]:
         shutil.copytree(os.path.join(src, "models", name), os.path.join(dst, "models", name),
                         dirs_exist_ok=True)
-    if want.get("crossfit"):
-        shutil.copytree(os.path.join(src, "crossfit"), os.path.join(dst, "crossfit"),
-                        dirs_exist_ok=True)
+    _set_agent_order(os.path.join(dst, "models", "phase1", "config.json"), agents)
+    if crossfit:
+        os.makedirs(os.path.join(dst, "crossfit"), exist_ok=True)
+        for f in ("config.json", "proposals.csv"):
+            shutil.copy2(os.path.join(src, "crossfit", f), os.path.join(dst, "crossfit", f))
+        _set_agent_order(os.path.join(dst, "crossfit", "config.json"), agents)
+        for fold in _fold_dirs(src):
+            out = os.path.join(dst, "crossfit", os.path.basename(fold))
+            for name in [f"{n}_agent" for n in have] + ["phase1"]:
+                shutil.copytree(os.path.join(fold, "models", name),
+                                os.path.join(out, "models", name), dirs_exist_ok=True)
+            part = os.path.join(fold, "proposals.csv")
+            if os.path.isfile(part):
+                shutil.copy2(part, os.path.join(out, "proposals.csv"))
+    rest = [a for a in agents if a not in have]
     with open(os.path.join(dst, "models", "agents_source.json"), "w") as f:
-        json.dump({"agents_from": os.path.normpath(src)}, f, indent=2)
-    print(f"  Agents, HMM{' and cross-fit data' if want.get('crossfit') else ''} "
-          f"copied from {src}")
+        json.dump({"agents_from": os.path.normpath(src), "copied": have,
+                   "trained_here": rest}, f, indent=2)
+    print(f"  Agents {', '.join(have) or '(none)'}, HMM"
+          f"{' and cross-fit data' if crossfit else ''} copied from {src}"
+          + (f"; training {', '.join(rest)} here" if rest else ""))
+    return have

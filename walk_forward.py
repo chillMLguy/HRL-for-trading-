@@ -24,8 +24,9 @@ Pipeline check (3 passes, mechanics only):
 
 Network size, weight decay and training length take the same flags as run_all.py
 (--net_arch, --meta_net_arch, --weight_decay, --passes0/2, --steps0/2, --quick),
-and so does the RL algorithm (--algo, --agent_algo, --meta_algo).  To compare
-algorithms or other settings side by side, use experiment.py.
+and so does the RL algorithm (--algo, --agent_algo, --meta_algo).  --n_agents N
+sets the risk ladder (config.py; 3 by default).  To compare algorithms or other
+settings side by side, use experiment.py.
 """
 import argparse
 import json
@@ -37,7 +38,8 @@ import time
 import config
 from env.rewards import AGENT_REWARDS, META_REWARDS, meta_reward_kind
 from common.algos import NAMES as ALGO_NAMES, algo_of, reward_of
-from common.experiment import copy_agents
+from common.agents import add_n_agents_arg, use_n_agents
+from common.experiment import cell_agents, copy_agents
 from common.training import forward_args, parse_net_arch
 
 
@@ -49,15 +51,16 @@ def sh(cmd):
 
 
 def cell_identity(d):
-    """(agent algo, meta algo, agent reward, meta reward) of a finished cell."""
-    agent = os.path.join(d, "models", "aggressive_agent")
+    """(agent algo, meta algo, agent reward, meta reward, agents) of a finished cell."""
+    agents = cell_agents(d)
+    agent = os.path.join(d, "models", f"{agents[0]}_agent")
     meta_cfg = os.path.join(d, "models", "phase2", "config.json")
     meta_reward = "dsr"
     if os.path.isfile(meta_cfg):
         with open(meta_cfg) as f:
             meta_reward = json.load(f).get("meta_reward", "dsr")
     return (algo_of(agent), algo_of(os.path.dirname(meta_cfg)), reward_of(agent),
-            meta_reward_kind(meta_reward))
+            meta_reward_kind(meta_reward), tuple(agents))
 
 
 def agent_want(args, agent_algo, seed, tr_start, tr_end):
@@ -68,7 +71,8 @@ def agent_want(args, agent_algo, seed, tr_start, tr_end):
             "net_arch": list(args.net_arch), "weight_decay": args.weight_decay,
             "cost_pct": args.cost_pct, "seed": seed, "passes": passes,
             "timesteps": args.steps0 or None, "train_start": tr_start,
-            "train_end": tr_end, "crossfit": args.crossfit, "cf_folds": args.cf_folds}
+            "train_end": tr_end, "crossfit": args.crossfit, "cf_folds": args.cf_folds,
+            "presets": config.risk_ladder(args.n_agents or config.N_AGENTS)}
 
 
 def build_parser():
@@ -111,9 +115,12 @@ def build_parser():
                    help="Meta-agent reward: dsr, utility (= composite) or dir")
     p.add_argument("--agent_reward", default=config.AGENT_REWARD, choices=AGENT_REWARDS,
                    help="Agents' reward: utility, downside or dsr")
+    add_n_agents_arg(p)
     p.add_argument("--agents_from", default=None,
                    help="Copy the trained agents, HMM and cross-fit data from this "
-                        "walk-forward folder (same fold/seed cell) instead of training them; their settings must match")
+                        "walk-forward folder (same fold/seed cell) instead of training "
+                        "them; their settings must match.  Agents of this ladder that "
+                        "the folder lacks are trained here")
     # Cross-fitted meta training
     p.add_argument("--crossfit", action="store_true",
                    help="Train the meta-agent on out-of-sample agent behaviour")
@@ -142,6 +149,9 @@ def main():
         os.environ["HRL_USE_VIX"] = "0"
     if args.vix_lag is not None:
         os.environ["HRL_VIX_LAG"] = str(args.vix_lag)
+    # The ladder of agents: every script started below reads HRL_N_AGENTS
+    agents = use_n_agents(args.n_agents)
+    args.n_agents = len(agents)
 
     agent_algo = args.agent_algo or args.algo or config.AGENT_ALGO
     meta_algo = args.meta_algo or args.algo or config.META_ALGO
@@ -158,7 +168,8 @@ def main():
     t_start = time.time()
     cells = [(y, s) for y in args.years for s in args.seeds]
     print(f"Walk-forward: {len(cells)} cells "
-          f"({len(args.years)} folds × {len(args.seeds)} seeds)")
+          f"({len(args.years)} folds × {len(args.seeds)} seeds), "
+          f"{len(agents)} agent{'s' if len(agents) > 1 else ''}: {', '.join(agents)}")
 
     for k, (year, seed) in enumerate(cells, 1):
         d = os.path.join(args.outroot, f"fold{year}", f"seed{seed}")
@@ -166,13 +177,14 @@ def main():
         if os.path.isfile(os.path.join(d, "phase2_returns.csv")):
             have = cell_identity(d)
             want = (agent_algo, meta_algo, args.agent_reward,
-                    meta_reward_kind(args.meta_reward))
+                    meta_reward_kind(args.meta_reward), tuple(agents))
             if have != want:
                 raise SystemExit(
                     f"{d} already holds a finished cell trained with agents "
-                    f"{have[0]} ({have[2]} reward) / meta {have[1]} ({have[3]} "
-                    f"reward), not {want[0]} ({want[2]}) / {want[1]} ({want[3]}). "
-                    "Use another --outroot for different algorithms or rewards.")
+                    f"{', '.join(have[4])} ({have[0]}, {have[2]} reward) / meta "
+                    f"{have[1]} ({have[3]} reward), not agents {', '.join(want[4])} "
+                    f"({want[0]}, {want[2]}) / meta {want[1]} ({want[3]}). Use another "
+                    "--outroot for different agents, algorithms or rewards.")
             print(f"[{k}/{len(cells)}] fold{year}/seed{seed} — done, skip")
             continue
 
@@ -187,8 +199,22 @@ def main():
         base = ["--data_csv", args.data_csv, "--ticker", args.ticker]
 
         if args.agents_from:
-            copy_agents(os.path.join(args.agents_from, f"fold{year}", f"seed{seed}"), d,
-                        agent_want(args, agent_algo, seed, tr_start, tr_end))
+            copied = copy_agents(
+                os.path.join(args.agents_from, f"fold{year}", f"seed{seed}"), d,
+                agent_want(args, agent_algo, seed, tr_start, tr_end), agents)
+            missing = [a for a in agents if a not in copied]
+            if missing:
+                sh([py, "train_agents.py", "--start", tr_start, "--end", tr_end,
+                    "--outdir", d, "--seed", str(seed),
+                    "--workers", str(args.workers), "--cost_pct", str(args.cost_pct),
+                    "--no_cnn", "--agents", *missing] + size0 + base)
+                if args.crossfit:
+                    # Trains the missing agents in every fold, rebuilds the stream
+                    sh([py, "train_crossfit.py", "--train_start", tr_start,
+                        "--train_end", tr_end, "--outdir", d, "--seed", str(seed),
+                        "--workers", str(args.workers),
+                        "--cost_pct", str(args.cost_pct), "--folds", str(args.cf_folds)]
+                       + size0 + base)
         else:
             sh([py, "train_agents.py", "--start", tr_start, "--end", tr_end,
                 "--outdir", d, "--seed", str(seed),

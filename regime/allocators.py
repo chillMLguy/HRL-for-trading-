@@ -12,10 +12,29 @@ import numpy as np
 import pandas as pd
 
 from env.trading_env import AGENT_PRESETS
+from config import agent_level
 
-# Frozen ordered list — matches AGENT_PRESETS insertion order.
+# Frozen ordered list — matches AGENT_PRESETS insertion order (riskiest first).
 AGENT_ORDER = list(AGENT_PRESETS.keys())
 N_AGENTS = len(AGENT_ORDER)
+ANCHOR_ORDER = ["aggressive", "balanced", "conservative"]
+
+
+def ladder_weight_map(anchor_map, agents=None):
+    """
+    Spread a regime → weights map written for the three anchor agents over any
+    ladder.  Each row's weight at risk level u is linearly interpolated between the
+    anchors' weights (u = 1, 0.5, 0), then the row is normalised.  The three
+    anchor agents get the map unchanged; one agent gets weight 1 in every row.
+    """
+    agents = list(agents or AGENT_ORDER)
+    base = np.asarray(anchor_map, dtype=np.float64)
+    if agents == ANCHOR_ORDER:
+        return base.copy()
+    us = np.array([agent_level(a) for a in agents])
+    out = np.array([[np.interp(u, [0.0, 0.5, 1.0], row[::-1]) for u in us]
+                    for row in base])
+    return out / out.sum(axis=1, keepdims=True)
 
 
 # ── Base ───────────────────────────────────────────────────────────
@@ -61,18 +80,21 @@ class VolatilityRegimeAllocator(BaseAllocator):
     the current rolling vol is compared to those thresholds to select a
     regime label → weight map.
 
-    With 4 agents (aggressive, growth, balanced, conservative), the
-    default weight map favors:
-      low_vol  → aggressive & growth
-      mid_vol  → growth & balanced
-      high_vol → balanced & conservative
+    The default weight map, written for the three anchor agents (aggressive,
+    balanced, conservative) and spread over other ladders by ladder_weight_map:
+      low_vol  → aggressive
+      mid_vol  → balanced
+      high_vol → conservative
     """
 
-    DEFAULT_WEIGHT_MAP = {
+    ANCHOR_WEIGHT_MAP = {
         "low_vol":  np.array([0.6, 0.3, 0.1]),
         "mid_vol":  np.array([0.3, 0.4, 0.3]),
         "high_vol": np.array([0.3, 0.2, 0.5]),
     }
+    DEFAULT_WEIGHT_MAP = dict(zip(
+        ANCHOR_WEIGHT_MAP,
+        ladder_weight_map(np.array(list(ANCHOR_WEIGHT_MAP.values())))))
 
     def __init__(self, prices, ann, q33=None, q67=None,
                  weight_map=None, thresholds_path=None):
@@ -175,21 +197,15 @@ class HMMAllocator(BaseAllocator):
 
         agent_weights = posterior @ weight_map   (shape: N)
 
-    Default weight_map (3 states → 4 agents) encodes:
-      state 0 (low-vol)   → favor aggressive + growth
-      state 1 (mid-vol)   → favor growth + balanced
-      state 2 (high-vol)  → favor balanced + conservative
+    Default weight_map (3 states, written for the three anchor agents and spread
+    over other ladders by ladder_weight_map) encodes:
+      state 0 (low-vol)   → favor aggressive
+      state 1 (mid-vol)   → balanced / conservative
+      state 2 (high-vol)  → conservative
     """
 
     # Rows = HMM states (low-vol → high-vol)
     # Cols = agents in AGENT_ORDER
-
-    # 3 states × 4 agents (aggressive, growth, balanced, conservative)
-    DEFAULT_WEIGHT_MAP_3x4 = np.array([
-        [0.45, 0.30, 0.15, 0.10],   # state 0: low-vol
-        [0.10, 0.25, 0.40, 0.25],   # state 1: mid-vol
-        [0.05, 0.10, 0.30, 0.55],   # state 2: high-vol
-    ])
 
     # 3 states × 3 agents (aggressive, balanced, conservative) — matches
     # AGENT_PRESETS in config.py.  Previously this case fell through to
@@ -212,10 +228,8 @@ class HMMAllocator(BaseAllocator):
 
         if weight_map is not None:
             self._wmap = np.asarray(weight_map, dtype=np.float64)
-        elif K == 3 and N_AGENTS == 3:
-            self._wmap = self.DEFAULT_WEIGHT_MAP_3x3.copy()
-        elif K == 3 and N_AGENTS == 4:
-            self._wmap = self.DEFAULT_WEIGHT_MAP_3x4.copy()
+        elif K == 3:
+            self._wmap = ladder_weight_map(self.DEFAULT_WEIGHT_MAP_3x3)
         elif K == N_AGENTS:
             # Last resort: identity (state i → 100% agent i)
             self._wmap = np.eye(K)

@@ -54,7 +54,8 @@ import time
 import itertools
 
 import walk_forward
-from common.experiment import (EXPERIMENT_FILE, LOG_FILE, META_ONLY_FLAGS, cell_done,
+from common.experiment import (AGENT_SET_FLAGS, EXPERIMENT_FILE, LOG_FILE,
+                               META_ONLY_FLAGS, cell_done,
                                cell_settings, finished_cells, intended_settings,
                                settings_mismatch, variant_flags, variant_label)
 
@@ -77,7 +78,7 @@ def parse():
     p.add_argument("--force", action="store_true")
     p.add_argument("--no_share", action="store_true",
                    help="Do not share agents between variants that differ only "
-                        "in meta-agent settings")
+                        "in meta-agent settings or in --n_agents")
     p.add_argument("--dashboard", default=None,
                    help="Comparison HTML (default <outroot>/comparison.html)")
     args, rest = p.parse_known_args()
@@ -148,17 +149,23 @@ def plan(args, rest):
                          "reused": label in reuse, "agents_from": None,
                          "settings": intended_settings(wf_args)})
 
-    # Variants that differ only in meta-agent settings share one set of agents
+    # Variants that differ only in meta-agent settings share one set of agents.
+    # Variants that differ in the ladder (--n_agents) share the agents their
+    # ladders have in common: the owner's, which the others copy before training
+    # the rest.  The owner is a reused folder if there is one, else the biggest
+    # ladder.
     if not args.no_share:
         groups = {}
         for v in variants:
             key = tuple(sorted((k, str(x)) for k, x in v["levels"].items()
-                               if k not in META_ONLY_FLAGS))
+                               if k not in META_ONLY_FLAGS | AGENT_SET_FLAGS))
             groups.setdefault(key, []).append(v)
+        size = lambda m: len(m["settings"]["agents"])
         for members in groups.values():
             if len(members) < 2:
                 continue
-            owner = next((m for m in members if m["reused"]), members[0])
+            owner = next((m for m in members if m["reused"]),
+                         max(members, key=size))
             for m in members:
                 if m is not owner:
                     m["agents_from"] = owner["label"]
@@ -263,8 +270,12 @@ def main():
           f"(baseline {exp['baseline']})")
     if exp["shared_agents"]:
         owners = sorted({v["agents_from"] for v in exp["variants"] if v["agents_from"]})
-        print(f"  agents trained by {', '.join(owners)} and copied by the variants "
-              "that differ only in meta-agent settings")
+        partly = any(v["settings"]["agents"] != next(
+            o for o in exp["variants"] if o["label"] == v["agents_from"])["settings"]["agents"]
+            for v in exp["variants"] if v["agents_from"])
+        print(f"  agents trained by {', '.join(owners)} and copied by the other variants"
+              + (" (the agents their ladders share; each trains the rest)" if partly
+                 else ""))
     print(f"  test years {exp['years']}, seeds {exp['seeds']}: {len(steps)} cells, "
           f"{len(steps) - len(todo)} already finished")
     print(f"  shared walk_forward arguments: {' '.join(exp['walk_forward_args']) or '(defaults)'}")

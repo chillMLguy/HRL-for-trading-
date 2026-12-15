@@ -131,6 +131,12 @@ def main():
                          args.interval, data_csv=args.data_csv)
     if use_stream_dates:
         stream = load_stream(args.modeldir)
+        lacking = [a for a in AGENT_ORDER if f"a_{a}" not in stream.columns]
+        if lacking:
+            raise SystemExit(
+                f"The cross-fit stream of {args.modeldir} has no proposals of "
+                f"{', '.join(lacking)}. It was built for other agents: rerun "
+                "train_crossfit.py with this ladder, or set HRL_N_AGENTS to the run's.")
         windows = stream_windows(stream, prices, config.WARM_BARS)
         train_prices, train_part, train_first = windows["train"]
         val_prices, val_part, val_first = windows["val"]

@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 from common.algos import load_model
 
+from common.agents import check_agents
 from common.crossfit import load_stream, stream_arrays, stream_windows
 from common.data import load_prices, check_vix_settings
 from common.stats import ann_sharpe
@@ -174,6 +175,7 @@ def main():
                          "are not in git, so run this on the machine that trained them.")
     with open(cfg_path) as f:
         cfg = json.load(f)
+    check_agents(cfg.get("agent_order"), args.rundir)
     ann = cfg.get("bars_per_year", 252)
     check_vix_settings(cfg, "phase 1 run")
     cost = cfg.get("cost_pct", config.COST_PCT)

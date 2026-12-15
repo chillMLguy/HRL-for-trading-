@@ -60,7 +60,8 @@ FACTOR_TEXT = {"algo": "RL algorithm (agents and meta-agent)",
                "agent_algo": "RL algorithm of the agents",
                "meta_algo": "RL algorithm of the meta-agent",
                "agent_reward": "reward of the agents",
-               "meta_reward": "reward of the meta-agent"}
+               "meta_reward": "reward of the meta-agent",
+               "n_agents": "number of agents on the risk ladder"}
 REWARD_FACTORS = ("agent_reward", "meta_reward")
 REWARD_LABEL = {"utility": "Utility", "downside": "Downside", "dsr": "DSR",
                 "dir": "DIR", "composite": "Utility"}
@@ -75,6 +76,8 @@ def display(factor, value):
         return ALGO_LABEL.get(value, value)
     if factor in REWARD_FACTORS:
         return REWARD_LABEL.get(value, value)
+    if factor == "n_agents":
+        return f"{value} agent{'' if str(value) == '1' else 's'}"
     return str(value)
 
 
@@ -168,9 +171,11 @@ def fixed_split_cell(cell_dir):
     a = a[a.allocator == "meta_rl"].reset_index(drop=True)
     w = w[w.allocator == "meta_rl"].reset_index(drop=True)
     cfg = D._read_json(os.path.join(cell_dir, "models", "phase2", "config.json"))
-    n_arms = len(D.AGENTS) + (1 if cfg.get("use_cash", True) else 0)
+    agents = [c[:-len("_action")] for c in a.columns
+              if c.endswith("_action") and c != "blended_action"]
+    n_arms = len(agents) + (1 if cfg.get("use_cash", True) else 0)
     cap = cfg.get("vol_target_cap", 1.5) if cfg.get("vol_target", 0) else 1.0
-    props = a[[f"{g}_action" for g in D.AGENTS]].to_numpy().sum(axis=1)
+    props = a[[f"{g}_action" for g in agents]].to_numpy().sum(axis=1)
     lever = w["lever"].to_numpy() if "lever" in w else np.ones(len(a))
     pos = np.clip(props / n_arms * lever, -cap, cap)
     prev = np.concatenate([[0.0], pos[:-1]])
@@ -467,9 +472,48 @@ def fig_bars(variants, values, fmt, xtitle):
     return fig
 
 
+def all_agents(variants):
+    """Every agent of the variants' ladders, riskiest first."""
+    return D.order_agents(a for v in variants for a in v["run"]["agents"])
+
+
+def weight_variation(v):
+    """Mean over cells and arms of each meta-agent weight's std over the test days."""
+    out = []
+    for c in v["run"]["cells"]:
+        w = c["weights"].get("meta_rl")
+        if w is not None:
+            cols = [k for k in w.columns if k.startswith("w_")]
+            out.append(float(w[cols].std().mean()))
+    return float(np.mean(out)) if out else np.nan
+
+
+def effective_arms(v):
+    """Mean of 1 / Σ w² over the test days: how many arms the meta-agent really uses."""
+    w = v["run"]["weights"].get("meta_rl")
+    if w is None:
+        return np.nan
+    W = w[[k for k in w.columns if k.startswith("w_")]].fillna(0.0).values
+    return float(np.mean(1.0 / np.clip((W ** 2).sum(axis=1), 1e-12, None)))
+
+
+def fig_regime_risk(variants):
+    def mean_risk(v, mask):
+        w = v["run"]["weights"].get("meta_rl")
+        risk = None if w is None else D.allocation_risk(w, v["run"]["agents"])
+        if risk is None:
+            return np.nan
+        m = mask.reindex(risk.index).fillna(False)
+        return float(risk[m].mean()) if m.any() else np.nan
+    z, x = regime_table(variants, mean_risk)
+    fig = D._heatmap(z, x, [v["name"] for v in variants], 0.0, 1.0, "{:.2f}")
+    fig.update_traces(zmid=0.5)          # the middle of the ladder
+    return fig
+
+
 def fig_weights(variants):
     """Mean meta-agent weight on each agent and cash, one bar per variant."""
-    parts = ["aggressive", "balanced", "conservative", "cash"]
+    parts = all_agents(variants) + ["cash"]
     names = [v["name"] for v in variants]
     fig = go.Figure()
     for part in parts:
@@ -544,7 +588,7 @@ def fig_regime_position(variants):
 
 
 def fig_agents(variants, column, fmt, diverging=True):
-    agents = list(D.AGENTS)
+    agents = all_agents(variants)
     extra = ["equal_weight", "hmm"] if column == "Sharpe" else []
     xs = [D.label(a) for a in agents + extra]
     z = []
@@ -554,8 +598,13 @@ def fig_agents(variants, column, fmt, diverging=True):
                   for a in agents + extra])
     if diverging:
         lim = _limit(z)
-        return D._heatmap(z, xs, [v["name"] for v in variants], -lim, lim, fmt)
-    return _seq_heatmap(z, xs, [v["name"] for v in variants], fmt)
+        fig = D._heatmap(z, xs, [v["name"] for v in variants], -lim, lim, fmt)
+    else:
+        fig = _seq_heatmap(z, xs, [v["name"] for v in variants], fmt)
+    if len(xs) > 5:                  # long ladders: room for slanted agent names
+        fig.update_xaxes(tickangle=-35)
+        fig.update_layout(margin=dict(b=86), height=fig.layout.height + 50)
+    return fig
 
 
 def fig_train_val_test(variants, who):
@@ -771,10 +820,27 @@ def section_behaviour(variants):
                         "with it.", fig_bars(live, turn, "{:.1f}", "Turnover per year")),
                 D.chart("Mean weights", "Average weight on each agent and on cash.",
                         fig_weights(live), "full"),
+                D.chart("How much the weights move",
+                        "Std of each weight over the test days, averaged over arms and "
+                        "cells. Near zero means a fixed split: the meta-agent does not "
+                        "react to the market.",
+                        fig_bars(live, [weight_variation(v) for v in live], "{:.3f}",
+                                 "Weight std over time")),
+                D.chart("Arms in use",
+                        "Effective number of arms, 1 / Σ w², averaged over the test "
+                        "days; at most the agents plus cash.",
+                        fig_bars(live, [effective_arms(v) for v in live], "{:.2f}",
+                                 "Effective number of arms")),
                 D.chart("Cash weight by volatility regime",
                         "Regime from realized vol at the previous close. A risk-aware "
                         "meta-agent holds more cash when vol is high.",
                         fig_regime_weight(live, "w_cash")),
+                D.chart("Risk level of the allocation by volatility regime",
+                        "Weight-averaged risk level of the agents held, 0 for all "
+                        "conservative, 1 for all aggressive, cash left out. The thesis "
+                        "claim predicts a fall from low to high volatility. Empty for "
+                        "a single agent.",
+                        fig_regime_risk(live)),
                 D.chart("Mean position by volatility regime",
                         "Mean |position| in each regime, after the vol overlay.",
                         fig_regime_position(live)),
@@ -797,7 +863,9 @@ def section_agents(variants):
                         "rule-based blends of the same agents.",
                         fig_agents(live, "Sharpe", "{:.2f}")),
                 D.chart("Agent exposure", "Mean |position|. The risk ladder exists "
-                        "only if aggressive > balanced > conservative.",
+                        "only if exposure falls from the riskiest agent (left) to the "
+                        "most conservative (right). Agents named Risk u sit between the "
+                        "three calibrated ones (u = 1, 0.5, 0).",
                         fig_agents(live, "Avg |pos|", "{:.2f}", diverging=False)),
             ]}
 
@@ -811,7 +879,7 @@ def section_training(variants):
                     "A large drop from training to test is overfitting.",
                     fig_train_val_test(live, "meta")),
             D.chart("Agents: training, validation and test",
-                    "Mean over the three agents.", fig_train_val_test(live, "agents")),
+                    "Mean over the agents.", fig_train_val_test(live, "agents")),
         ]
     rows = []
     for v in live:

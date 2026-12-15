@@ -211,7 +211,8 @@ def fake_cell(root, year, seed, reward="utility", meta_reward="dsr", finished=Tr
         os.makedirs(a, exist_ok=True)
         open(os.path.join(a, "best_model.zip"), "w").write("x")
         json.dump({"algo": "sac", "reward_type": reward, "net_arch": [32, 32],
-                   "weight_decay": 0.01, "cost_pct": cost, "seed": seed,
+                   "weight_decay": 0.01, "cost_pct": cost,
+                   "seed": seed + config.agent_seed_offset(name),
                    "passes": 15.0}, open(os.path.join(a, "config.json"), "w"))
     p1 = os.path.join(d, "models", "phase1")
     os.makedirs(p1, exist_ok=True)
@@ -236,11 +237,12 @@ want = {"algo": "sac", "reward_type": "utility", "net_arch": [32, 32], "weight_d
 src = fake_cell(os.path.join(tmp, "owner"), 2015, 0)
 check("saved agents with the same settings can be reused", agents_mismatch(src, want) == [])
 check("agents trained with another reward are refused",
-      ("reward_type", "utility", "downside") in agents_mismatch(src, dict(want, reward_type="downside")))
+      any(k.endswith("reward_type") and (h, w) == ("utility", "downside")
+          for k, h, w in agents_mismatch(src, dict(want, reward_type="downside"))))
 check("agents of another training window are refused",
       any(k == "train_end" for k, _, _ in agents_mismatch(src, dict(want, train_end="2015-12-31"))))
 check("agents trained at another cost are refused",
-      any(k == "cost_pct" for k, _, _ in agents_mismatch(src, dict(want, cost_pct=2e-4))))
+      any(k.endswith("cost_pct") for k, _, _ in agents_mismatch(src, dict(want, cost_pct=2e-4))))
 dst = os.path.join(tmp, "copy")
 os.makedirs(os.path.join(dst, "models"), exist_ok=True)
 copy_agents(src, dst, want)

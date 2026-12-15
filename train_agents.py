@@ -18,7 +18,7 @@ from common.training import (add_training_args, arch_label, training_settings,
 from common.algos import LABEL as ALGO_LABEL, add_algo_arg, algo_settings, make_model
 from env.rewards import AGENT_REWARD_TEXT, AGENT_REWARDS
 from common.callbacks import SharpeEvalCallback
-from config import AGENT_PRESETS
+from config import AGENT_PRESETS, agent_seed_offset
 import config
 
 
@@ -148,16 +148,18 @@ def main():
           f"Episode bars: {args.episode_bars or 'full path'}")
     for name in selected:
         p = AGENT_PRESETS[name]
-        print(f"    {name:14s} lam_var={p['lam_var']:<6} "
-              f"max_pos={p['max_pos']:<4} dd_max={p['dd_max']}")
+        print(f"    {name:14s} lam_var={p['lam_var']:<6} max_pos={p['max_pos']:<6} "
+              f"dd_free={p['dd_free']:<7} dd_max={p['dd_max']}")
     print()
 
+    # Each agent's seed depends only on the agent (config.agent_seed_offset), so an
+    # agent trains the same in every ladder and when trained alone (--agents).
     worker_args = [
         (name, train_prices, eval_prices,
-         args.outdir, args.seed + i, timesteps, net_arch, bars_per_year,
-         args.cost_pct, cnn_model_path, args.episode_bars, args.weight_decay, budget,
-         args.algo, args.agent_reward)
-        for i, name in enumerate(selected)
+         args.outdir, args.seed + agent_seed_offset(name), timesteps, net_arch,
+         bars_per_year, args.cost_pct, cnn_model_path, args.episode_bars,
+         args.weight_decay, budget, args.algo, args.agent_reward)
+        for name in selected
     ]
 
     n_workers = min(args.workers, len(selected))

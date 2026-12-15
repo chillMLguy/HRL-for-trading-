@@ -55,6 +55,8 @@ from common.stats import (bootstrap_sharpe_ci, bootstrap_sharpe_diff_pvalue,
                           compute_metrics, max_drawdown, probabilistic_sharpe)
 
 ANN = config.BARS_PER_YEAR.get(config.INTERVAL, 252)
+# The default ladder.  Every run reads its own agents from its files (load_cell),
+# so one page can show runs with different ladders (Experiment A4).
 AGENTS = list(config.AGENT_PRESETS)
 RULE_ALLOCATORS = ["hmm", "vol_regime", "equal_weight"]
 ALLOCATORS = ["meta_rl", "meta_rl_leaked"] + RULE_ALLOCATORS
@@ -71,6 +73,8 @@ LABEL = {
 
 
 def label(name):
+    if name not in LABEL and name.startswith("risk"):
+        register_agents([name])
     return LABEL.get(name, name)
 
 
@@ -85,8 +89,7 @@ BLUE, RED = "#2a78d6", "#e34948"
 TRAIN_BAR, VAL_BAR = "#6f6d67", "#b6b5ad"
 COLOR = {
     "meta_rl": BLUE, "meta_rl_leaked": BLUE, "hmm": "#eb6834", "vol_regime": "#1baf7a",
-    "equal_weight": "#eda100", "aggressive": RED, "balanced": "#6250d6",
-    "conservative": "#008300", "cash": "#e87ba4", "buy_and_hold": INK,
+    "equal_weight": "#eda100", "cash": "#e87ba4", "buy_and_hold": INK,
     "vol_target_bh": INK2,
 }
 DARK_MAP = {
@@ -97,6 +100,68 @@ DARK_MAP = {
     TRAIN_BAR: "#a5a39b", VAL_BAR: "#6f6d67",
 }
 DIVERGING = [[0.0, RED], [0.5, DIV_MID], [1.0, BLUE]]
+
+
+# ── Agent ladder colours ────────────────────────────────────────────────────
+# The agents are ordered by risk, so they take one violet ordinal ramp: the
+# risk level u (0 conservative … 1 aggressive) sets the OKLab lightness, light to
+# dark on the light page and dark to light on the dark one.  Every ladder of up to
+# 7 agents keeps adjacent steps ≥ 0.06 apart in lightness, and the light end clears
+# 2:1 against the surface (dataviz validator, --ordinal, both modes).
+AGENT_HUE = -1.3363          # radians: the hue of the earlier violet #6250d6
+AGENT_L = {"light": (0.77, 0.33), "dark": (0.48, 0.89)}
+
+
+def _oklab_hex(L, a, b):
+    l_, m_, s_ = (L + 0.3963377774 * a + 0.2158037573 * b,
+                  L - 0.1055613458 * a - 0.0638541728 * b,
+                  L - 0.0894841775 * a - 1.2914855480 * b)
+    l, m, s3 = l_ ** 3, m_ ** 3, s_ ** 3
+    rgb = (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s3,
+           -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s3,
+           -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s3)
+    if min(rgb) < -1e-6 or max(rgb) > 1 + 1e-6:
+        return None
+    enc = [12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+           for c in (min(1.0, max(0.0, c)) for c in rgb)]
+    return "#" + "".join(f"{int(round(c * 255)):02x}" for c in enc)
+
+
+def agent_color(u, mode="light"):
+    lo, hi = AGENT_L[mode]
+    L, C = lo + (hi - lo) * u, 0.20
+    while True:
+        hexc = _oklab_hex(L, C * np.cos(AGENT_HUE), C * np.sin(AGENT_HUE))
+        if hexc or C <= 0:
+            return hexc or "#888888"
+        C -= 0.002
+
+
+def register_agents(names):
+    """Colour, label and drawing order of ladder agents, from their risk level."""
+    for a in names:
+        if a in COLOR and a in LABEL:
+            continue
+        u = config.agent_level(a)
+        COLOR[a] = agent_color(u, "light")
+        DARK_MAP[COLOR[a]] = agent_color(u, "dark")
+        LABEL.setdefault(a, f"Risk {u:.2f}")
+        Z_RANK.setdefault(a, 5 + 2 * u)
+        LEGEND_RANK.setdefault(a, 5 + 2 * (1 - u))
+
+
+def agent_preset(name, cells=()):
+    """An agent's reward and cap parameters: as trained, else from the ladder."""
+    for c in cells:
+        p = (c.get("agent_cfg", {}).get(name) or {}).get("preset")
+        if p:
+            return p
+    return config.ladder_preset(config.agent_level(name))
+
+
+def order_agents(names):
+    """Riskiest first, as the pipeline orders them."""
+    return sorted(set(names), key=lambda a: -config.agent_level(a))
 DASH = {"buy_and_hold": "dash", "vol_target_bh": "dashdot", "meta_rl_leaked": "dot"}
 FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 # A Sharpe above this on one index is treated as a sign of memorization
@@ -111,6 +176,7 @@ Z_RANK = {"buy_and_hold": 0, "vol_target_bh": 1, "equal_weight": 2,
 LEGEND_RANK = {"meta_rl": 0, "meta_rl_leaked": 1, "hmm": 2, "vol_regime": 3, "equal_weight": 4,
                "aggressive": 5, "balanced": 6, "conservative": 7, "cash": 8,
                "vol_target_bh": 9, "buy_and_hold": 10}
+register_agents(["aggressive", "balanced", "conservative"])
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -138,10 +204,12 @@ def load_cell(path):
     # Single agents: positions are the same under every allocator (shadow books)
     first = actions[actions["allocator"] == actions["allocator"].iloc[0]]
     first = first.sort_values("step")
+    agents = [c[:-len("_action")] for c in actions.columns
+              if c.endswith("_action") and c != "blended_action"]
+    register_agents(agents)
     agent_pos = pd.DataFrame(
-        {a: first[f"{a}_action"].values for a in AGENTS
-         if f"{a}_action" in first}, index=dates[first["step"].values],
-        dtype=float)
+        {a: first[f"{a}_action"].values for a in agents},
+        index=dates[first["step"].values], dtype=float)
     held_before = agent_pos.shift(1).fillna(0.0)
     agent_ret = (agent_pos.mul(returns["buy_and_hold"], axis=0)
                  - (agent_pos - held_before).abs() * cost)
@@ -168,8 +236,9 @@ def load_cell(path):
         "cost": cost, "eval_cfg": eval_cfg,
         "meta_cfg": _read_json(path, "models", "phase2", "config.json")
         or eval_cfg.get("meta_cfg", {}),
+        "agents": agents,
         "agent_cfg": {a: _read_json(path, "models", f"{a}_agent", "config.json")
-                      for a in AGENTS},
+                      for a in agents},
         "thresholds": _read_json(path, "models", "phase1", "vol_thresholds.json"),
     }
 
@@ -237,7 +306,8 @@ def build_run(run_id, cells, prices, wf_cells=None):
     run["windows_cells"] = len(tables)
     run["strategies"] = [s for s in ALLOCATORS + BENCHMARKS
                          if s in returns.columns]
-    run["agents"] = [a for a in AGENTS if a in run["agent_ret"].columns]
+    run["agents"] = [a for a in order_agents(a for c in cells for a in c["agents"])
+                     if a in run["agent_ret"].columns]
     run["metrics"] = metrics_frame(run)
     return run
 
@@ -690,7 +760,7 @@ def fig_sharpe_ci(metrics, order):
 def fig_exposure_ladder(run):
     names = run["agents"]
     mean_abs = [float(run["agent_pos"][a].abs().mean()) for a in names]
-    caps = [config.AGENT_PRESETS[a]["max_pos"] for a in names]
+    caps = [agent_preset(a, run["cells"])["max_pos"] for a in names]
     fig = go.Figure()
     fig.add_trace(go.Bar(
         orientation="h", y=[label(a) for a in names], x=_vals(mean_abs, 3),
@@ -759,7 +829,7 @@ def fig_weight_stacks(run):
     for i, name in enumerate(names, start=1):
         w = run["weights"][name]
         x = _days(w.index)
-        parts = [(a, f"w_{a}") for a in AGENTS]
+        parts = [(a, f"w_{a}") for a in run["agents"] if f"w_{a}" in w]
         if "w_cash" in w and w["w_cash"].fillna(0).abs().max() > 0:
             parts.append(("cash", "w_cash"))
         for part, col in parts:
@@ -788,7 +858,7 @@ def fig_weights_by_regime(run):
     x = [f"{label(g)}<br>{counts[g]}d" for g in REGIMES]
     for j, name in enumerate(names, start=1):
         w = run["weights"][name].reindex(regimes.index)
-        parts = [(a, f"w_{a}") for a in AGENTS]
+        parts = [(a, f"w_{a}") for a in run["agents"] if f"w_{a}" in w]
         if "w_cash" in w and w["w_cash"].fillna(0).abs().max() > 0:
             parts.append(("cash", "w_cash"))
         for part, col in parts:
@@ -811,6 +881,50 @@ def fig_weights_by_regime(run):
     return _subtitle_style(fig, left=False)
 
 
+def allocation_risk(w, agents):
+    """
+    Daily weight-averaged risk level u of the agents an allocator holds (0 = all
+    conservative, 1 = all aggressive).  Cash is left out, so this is where on the
+    ladder the invested part sits; the cash weight is shown separately.
+    """
+    cols = [f"w_{a}" for a in agents if f"w_{a}" in w]
+    if len(cols) < 2:
+        return None
+    W = w[cols].fillna(0.0)
+    us = np.array([config.agent_level(c[2:]) for c in cols])
+    total = W.sum(axis=1)
+    return pd.Series(W.values @ us, index=W.index) / total.where(total > 1e-9)
+
+
+def fig_risk_by_regime(run):
+    """Mean allocation risk level per volatility regime, one bar per allocator."""
+    names = [a for a in ("meta_rl", "meta_rl_leaked", "hmm", "vol_regime")
+             if a in run["weights"]]
+    regimes = run["regimes"]
+    counts = {g: int((regimes == g).sum()) for g in REGIMES}
+    x = [f"{label(g)}<br>{counts[g]}d" for g in REGIMES]
+    fig = go.Figure()
+    for name in names:
+        risk = allocation_risk(run["weights"][name], run["agents"])
+        if risk is None:
+            continue
+        risk = risk.reindex(regimes.index)
+        means = [float(risk[regimes == g].mean()) if counts[g] else np.nan
+                 for g in REGIMES]
+        fig.add_trace(go.Bar(
+            x=x, y=_vals(means, 3), name=label(name), legendrank=LEGEND_RANK.get(name, 50),
+            marker=dict(color=COLOR.get(name, INK2), cornerradius=4,
+                        pattern=dict(shape="/" if name == "meta_rl_leaked" else "")),
+            hovertemplate=f"<b>%{{y:.2f}}</b> {label(name)}, %{{x}}<extra></extra>"))
+    fig.add_hline(y=0.5, line=dict(color=MUTED, width=1, dash="dot"))
+    fig.update_layout(barmode="group", bargap=0.3, bargroupgap=0.08)
+    _style(fig, height=360, hover="closest", date_x=False, yfmt=".2f",
+           ytitle="Risk level (0 conservative, 1 aggressive)")
+    fig.update_yaxes(range=[0, 1])
+    fig.update_layout(margin=dict(b=48))
+    return fig
+
+
 def fig_excess(rets):
     """Meta-RL minus each alternative: above zero means the RL layer is ahead."""
     x = _days(rets.index)
@@ -827,12 +941,13 @@ def fig_excess(rets):
 def fig_meta_diagnostics(run):
     w = run["weights"]["meta_rl"]
     x = _days(w.index)
-    cols = [f"w_{a}" for a in AGENTS]
+    cols = [f"w_{a}" for a in run["agents"] if f"w_{a}" in w]
     has_cash = "w_cash" in w and w["w_cash"].fillna(0).abs().max() > 1e-6
     has_lever = "lever" in w and (w["lever"].fillna(1) - 1).abs().max() > 1e-6
     W = w[cols + (["w_cash"] if has_cash else [])].fillna(0.0).values
     p = np.clip(W, 1e-12, 1.0)
-    entropy = -(p * np.log(p)).sum(axis=1) / np.log(W.shape[1])
+    entropy = (-(p * np.log(p)).sum(axis=1) / np.log(W.shape[1]) if W.shape[1] > 1
+               else np.zeros(len(W)))
     turnover = np.r_[0.0, np.abs(np.diff(W, axis=0)).sum(axis=1)]
 
     panels = []
@@ -1362,6 +1477,14 @@ def section_models(run, window, tests):
               "agent when volatility rises? Vol regime and HMM do this by design.",
               fig_weights_by_regime(run), "full"),
     ]
+    if len(run["agents"]) > 1:
+        blocks.append(chart(
+            "Risk level of the allocation by volatility regime",
+            "Where on the risk ladder each allocator sits: the weight-averaged risk "
+            "level of the agents it holds, 0 for all conservative, 1 for all "
+            "aggressive, cash left out. The thesis claim predicts a fall from low to "
+            "high volatility. The dotted line is the middle of the ladder.",
+            fig_risk_by_regime(run)))
     if "meta_rl" in run["weights"]:
         diagnostics = fig_meta_diagnostics(run)
         blocks.append(chart(
@@ -1508,12 +1631,12 @@ def section_details(run):
     m = run["metrics"]
     rows = []
     for a in run["agents"]:
-        preset = config.AGENT_PRESETS[a]
+        preset = agent_preset(a, run["cells"])
         vals = [c["agent_cfg"][a].get("best_val_sharpe") for c in run["cells"]
                 if c["agent_cfg"].get(a)]
         vals = [v for v in vals if v is not None]
-        rows.append([label(a), preset["lam_var"], preset["max_pos"],
-                     f"{preset['dd_free']:.0%} / {preset['dd_max']:.0%}",
+        rows.append([label(a), f"{preset['lam_var']:g}", f"{preset['max_pos']:g}",
+                     f"{preset['dd_free']:.1%} / {preset['dd_max']:.1%}",
                      f"{np.mean(vals):.2f}" if vals else "–",
                      f"{m.loc[a, 'Sharpe']:.2f}"])
     vals = [c["meta_cfg"].get("best_val_sharpe") for c in run["cells"]]

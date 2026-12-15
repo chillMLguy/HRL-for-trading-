@@ -32,6 +32,7 @@ from regime.hmm_regime import HMMRegimeDetector
 from regime.allocators import (EqualWeightAllocator, VolatilityRegimeAllocator,
                                HMMAllocator, AGENT_ORDER, N_AGENTS)
 from common.data import load_prices, warm_start_date, trading_start_index, vix_settings, check_vix_settings
+from common.agents import check_agents, recorded_agents as _meta_agents
 import config
 
 
@@ -112,6 +113,7 @@ def main():
           f"{'on' if cnn_path else 'off'}")
 
     # ── 2. Frozen sub-agents ───────────────────────────────────────────────
+    check_agents(_meta_agents(args.modeldir), args.modeldir)
     print("\n  Loading frozen sub-agents ...")
     subagents = load_subagents(args.modeldir)
     if not subagents:
