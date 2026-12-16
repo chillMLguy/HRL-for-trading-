@@ -1,0 +1,14 @@
+{
+  "agents_from": "runs/wf_2020_2025/fold2023/seed0",
+  "copied": [
+    "aggressive",
+    "balanced",
+    "conservative"
+  ],
+  "trained_here": [
+    "risk83",
+    "risk67",
+    "risk33",
+    "risk17"
+  ]
+}

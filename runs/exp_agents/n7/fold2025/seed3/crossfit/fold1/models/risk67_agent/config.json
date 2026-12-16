@@ -1,0 +1,42 @@
+{
+  "agent": "risk67",
+  "preset": {
+    "lam_var": 6.604,
+    "max_pos": 0.7114,
+    "dd_free": 0.03302,
+    "dd_max": 0.1423
+  },
+  "seed": 1080,
+  "algo": "sac",
+  "algo_family": "off-policy",
+  "algo_kwargs": {
+    "learning_rate": 0.0003,
+    "gamma": 0.99,
+    "batch_size": 256,
+    "tau": 0.005,
+    "ent_coef": "auto",
+    "learning_starts": 100,
+    "buffer_size": 48210
+  },
+  "activation": "relu",
+  "net_arch": [
+    32,
+    32
+  ],
+  "weight_decay": 0.01,
+  "optimizer": "AdamW",
+  "timesteps": 48210,
+  "train_bars": 3214,
+  "passes": 15.0,
+  "budget": "15 passes",
+  "cost_pct": 2e-05,
+  "bars_per_year": 252,
+  "episode_bars": 504,
+  "use_vix": true,
+  "vix_lag_days": 1,
+  "vix_ticker": "^VIX",
+  "reward": "quadratic_utility+dd_zones",
+  "reward_type": "utility",
+  "best_val_sharpe": 0.5938203730554119,
+  "train_seconds": 100.2
+}

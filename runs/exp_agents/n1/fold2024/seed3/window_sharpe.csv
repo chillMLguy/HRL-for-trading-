@@ -1,0 +1,8 @@
+model,window,proposals,sharpe,bars,bh_sharpe
+aggressive,train,,1.912,6167,0.586
+aggressive,val,,0.685,1496,0.62
+meta_rl,train,out_of_sample,0.949,2919,0.659
+meta_rl,val,out_of_sample,0.458,973,0.571
+equal_weight,train,out_of_sample,0.136,2919,0.659
+equal_weight,val,out_of_sample,0.107,973,0.571
+aggressive,stream,out_of_sample,0.127,3892,0.633

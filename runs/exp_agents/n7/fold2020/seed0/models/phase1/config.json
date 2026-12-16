@@ -1,0 +1,67 @@
+{
+  "ticker": "SPY",
+  "train_start": "1993-02-01",
+  "train_end": "2019-12-31",
+  "interval": "1d",
+  "bars_per_year": 252,
+  "cost_pct": 2e-05,
+  "use_vix": true,
+  "vix_lag_days": 1,
+  "vix_ticker": "^VIX",
+  "n_states": 3,
+  "seed": 0,
+  "n_train_bars": 6778,
+  "agent_presets": {
+    "aggressive": {
+      "lam_var": 2.0,
+      "max_pos": 1.0,
+      "dd_free": 0.04,
+      "dd_max": 0.2
+    },
+    "risk83": {
+      "lam_var": 3.634,
+      "max_pos": 0.8434,
+      "dd_free": 0.03634,
+      "dd_max": 0.1687
+    },
+    "risk67": {
+      "lam_var": 6.604,
+      "max_pos": 0.7114,
+      "dd_free": 0.03302,
+      "dd_max": 0.1423
+    },
+    "balanced": {
+      "lam_var": 12.0,
+      "max_pos": 0.6,
+      "dd_free": 0.03,
+      "dd_max": 0.12
+    },
+    "risk33": {
+      "lam_var": 17.93,
+      "max_pos": 0.4762,
+      "dd_free": 0.02621,
+      "dd_max": 0.1048
+    },
+    "risk17": {
+      "lam_var": 26.78,
+      "max_pos": 0.378,
+      "dd_free": 0.02289,
+      "dd_max": 0.09158
+    },
+    "conservative": {
+      "lam_var": 40.0,
+      "max_pos": 0.3,
+      "dd_free": 0.02,
+      "dd_max": 0.08
+    }
+  },
+  "agent_order": [
+    "aggressive",
+    "risk83",
+    "risk67",
+    "balanced",
+    "risk33",
+    "risk17",
+    "conservative"
+  ]
+}
